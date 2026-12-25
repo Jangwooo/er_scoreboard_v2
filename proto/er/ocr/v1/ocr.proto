@@ -1,0 +1,202 @@
+// OCR 코어와 백엔드 사이의 계약 (초안).
+//
+// OCR 코어가 서버, 백엔드가 클라이언트입니다. 백엔드가 세션을 시작하고 이벤트를 구독합니다.
+// OCR 은 화면에서 읽어 확정한 값만 알립니다. 총점, 순위, 체크포인트, 감점 점수는 백엔드가 계산합니다.
+//
+// 공통 규칙
+// - 팀은 항상 백엔드가 StartSession 으로 준 code 로 나타냅니다. 화면의 슬롯 번호를 팀 id 로 쓰지 않습니다.
+// - 점수는 0.5 단위입니다. 0.5 의 배수는 double 로 오차 없이 나타낼 수 있습니다.
+// - optional 필드가 비어 있으면 "아직 모름"입니다. 0 이나 false 로 바꿔 읽지 마세요.
+// - 의심스러운 값은 점수로 보내지 않고 reviews 로만 보냅니다.
+syntax = "proto3";
+
+package er.ocr.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Jangwooo/er_scoreboard_v2/backend/gen/er/ocr/v1;ocrv1";
+
+service OcrService {
+  // 스트림 읽기를 시작합니다. 한 번에 한 경기만 읽습니다.
+  // 새 세션을 시작하면 이전 세션과 그 이벤트는 사라집니다.
+  // INVALID_ARGUMENT: url 이나 teams 가 잘못됨. FAILED_PRECONDITION: 이미 다른 세션을 읽는 중.
+  rpc StartSession(StartSessionRequest) returns (StartSessionResponse);
+
+  // 읽기를 멈춥니다. 이미 끝난 세션이면 아무 일도 하지 않습니다. NOT_FOUND: 없는 세션.
+  rpc StopSession(StopSessionRequest) returns (StopSessionResponse);
+
+  // 세션 상태를 돌려줍니다. NOT_FOUND: 없는 세션.
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+
+  // after_seq 다음 이벤트부터 순서대로 보내고, 이후 생기는 이벤트를 계속 보냅니다.
+  // 연결이 끊기면 마지막으로 처리한 seq 로 다시 호출해 빠진 이벤트 없이 이어받습니다.
+  // 세션이 끝나고 남은 이벤트를 다 보내면 OK 로 닫습니다. 끝난 이유는 GetSession 으로 확인합니다.
+  // NOT_FOUND: 없는 세션(OCR 재시작 포함). 새 세션을 시작해야 합니다.
+  // OUT_OF_RANGE: after_seq 가 지금까지 보낸 마지막 seq 보다 큼.
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEventsResponse);
+}
+
+// ---- 세션 ----
+
+message StartSessionRequest {
+  string url = 1; // 유튜브 링크, 영상 주소 또는 파일 경로
+  repeated Team teams = 2; // 이번 경기의 참가팀
+}
+
+message Team {
+  string code = 1; // 팀 id. 예: "GBA"
+  repeated string names = 2; // 화면에 나올 수 있는 이름. 예: "경북 어센더스", "Gyeongbuk Ascension"
+}
+
+message StartSessionResponse {
+  Session session = 1;
+}
+
+message StopSessionRequest {
+  string session_id = 1;
+}
+
+message StopSessionResponse {
+  Session session = 1;
+}
+
+message GetSessionRequest {
+  optional string session_id = 1; // 비우면 현재 세션 또는 마지막 세션
+}
+
+message GetSessionResponse {
+  Session session = 1;
+}
+
+message Session {
+  string id = 1; // 시작할 때마다 새로 만듦. OCR 이 재시작되면 이전 id 는 사라짐
+  string url = 2;
+  SessionState state = 3;
+  optional string title = 4; // 영상 제목. 아직 모르면 비어 있음
+  optional bool live = 5; // 라이브 방송인지. 아직 모르면 비어 있음
+  uint64 frames = 6; // 읽은 프레임 수
+  uint64 dropped_frames = 7; // OCR 이 밀려 건너뛴 프레임 수 (라이브만)
+  double last_frame_ms = 8; // 마지막 프레임을 읽는 데 걸린 시간
+  uint64 last_seq = 9; // 마지막 이벤트 번호. 이벤트가 없으면 0
+  optional string error = 10; // state 가 FAILED 일 때의 원인
+}
+
+enum SessionState {
+  SESSION_STATE_UNSPECIFIED = 0;
+  SESSION_STATE_STARTING = 1; // 영상 주소를 찾는 중
+  SESSION_STATE_RUNNING = 2;
+  SESSION_STATE_ENDED = 3; // 영상이 끝남
+  SESSION_STATE_STOPPED = 4; // StopSession 으로 멈춤
+  SESSION_STATE_FAILED = 5;
+}
+
+// ---- 이벤트 ----
+
+message WatchEventsRequest {
+  string session_id = 1;
+  uint64 after_seq = 2; // 0 이면 처음부터
+}
+
+message WatchEventsResponse {
+  Event event = 1;
+}
+
+// 프레임 하나에서 새로 확정한 내용 전부. 바뀐 것이 없는 프레임은 보내지 않습니다.
+// 한 이벤트의 내용은 한꺼번에 반영하세요. 나눠 반영하면 잠깐 잘못된 순위가 보일 수 있습니다.
+message Event {
+  uint64 seq = 1; // 세션 안에서 1 부터 1 씩 증가
+  double position_seconds = 2; // 읽기 시작한 곳부터 지난 시간. 영상 파일이면 영상 위치와 같음
+  google.protobuf.Timestamp observed_at = 3; // OCR 이 이 프레임을 읽은 시각
+
+  Screen screen = 4; // 지금 화면. 항상 채움
+  // 마지막으로 확정한 라운드. 아직 모르면 비어 있음.
+  // 값이 바뀌면 새 라운드이므로 이전 라운드의 live_scores 를 비우세요.
+  optional int32 round = 5;
+
+  repeated LiveScore live_scores = 6; // 이번에 값이 바뀐 팀만
+  Leaderboard leaderboard = 7; // 바뀌었을 때만
+  Results results = 8; // 바뀌었을 때만
+  repeated Death deaths = 9;
+  repeated ReviewItem reviews = 10;
+}
+
+enum Screen {
+  SCREEN_UNSPECIFIED = 0;
+  SCREEN_UNKNOWN = 1; // 어느 화면도 아님 (하이라이트, 지난 경기 장면 등)
+  SCREEN_WAITING = 2;
+  SCREEN_CAMERA = 3;
+  SCREEN_INGAME = 4;
+  SCREEN_RESULTS = 5;
+}
+
+// 인게임 화면의 팀 점수. 임시값입니다. 감점은 들어 있지 않습니다.
+// 바뀐 칸만이 아니라 그 팀의 현재 확정값을 모두 담으므로 통째로 덮어쓰면 됩니다.
+message LiveScore {
+  string team = 1; // 팀을 확정하기 전에는 이 메시지를 보내지 않음
+  optional double ts = 2; // 이번 라운드 점수 = 킬 점수 + 지금까지 보장된 순위 점수
+  optional double ks = 3; // 이번 라운드 킬 점수
+  optional bool eliminated = 4;
+}
+
+// 인게임 우하단 LEADERBOARD: 직전 라운드까지의 누적 총점. 감점이 반영된 값입니다.
+// 8행을 모두 확정했을 때 통째로 보냅니다. 1라운드에는 나오지 않습니다.
+message Leaderboard {
+  repeated LeaderboardRow rows = 1; // 화면 순서 (1위부터)
+}
+
+message LeaderboardRow {
+  string team = 1;
+  double total_points = 2;
+}
+
+// 라운드 종료 집계 화면. 확정값이고 감점이 반영돼 있으므로, 백엔드의 총점을 이 값으로 바꿉니다.
+// 8행을 모두 확정했을 때 통째로 보냅니다. 화면이 도중에 고쳐지면 다시 보냅니다.
+message Results {
+  repeated ResultsRow rows = 1; // 화면 순서 (1위부터)
+}
+
+message ResultsRow {
+  string team = 1;
+  double total_fk = 2; // 누적 킬 점수
+  double total_points = 3; // 누적 총점
+}
+
+// 처치자 없는 사망(금지구역, 야생 동물 등) = 감점 사유. 죽은 선수 한 명마다 한 번 보냅니다.
+// 몇 점을 뺄지, 2팀만 남아 감점이 없는 경우인지는 백엔드가 정합니다.
+message Death {
+  optional string team = 1; // 비어 있으면 팀을 읽지 못한 것. 관리자가 정해야 함
+  string player = 2; // 화면에서 읽은 이름. 틀릴 수 있으니 표시용으로만 사용. 못 읽으면 빈 문자열
+}
+
+// 관리자가 확인해야 하는 칸. 같은 문제는 한 번만 보냅니다.
+// 나중에 값이 확정되면 점수 메시지로 옵니다.
+message ReviewItem {
+  ReviewReason reason = 1;
+  ReviewField field = 2;
+  optional string team = 3; // 팀을 알 때만
+  optional int32 position = 4; // 화면에서의 위치. 인게임은 패널 번호, 표는 순위. 팀 id 로 쓰지 말 것
+  string confirmed_text = 5; // 지금 유지하고 있는 값 (표시용). 없으면 빈 문자열
+  string seen_text = 6; // 화면에서 읽은 값 (표시용). 읽지 못했으면 빈 문자열
+}
+
+enum ReviewReason {
+  REVIEW_REASON_UNSPECIFIED = 0;
+  REVIEW_REASON_UNREADABLE = 1; // 여러 프레임 동안 계속 읽지 못함
+  // 규칙상 나올 수 없는 변화라 반영하지 않음 (예: 라운드 안에서 TS 감소).
+  // 재경기로 정말 줄어든 것이면 세션을 새로 시작해야 합니다.
+  REVIEW_REASON_RULE_VIOLATION = 2;
+}
+
+enum ReviewField {
+  REVIEW_FIELD_UNSPECIFIED = 0;
+  REVIEW_FIELD_ROUND = 1;
+  REVIEW_FIELD_LIVE_TEAM = 2;
+  REVIEW_FIELD_LIVE_TS = 3;
+  REVIEW_FIELD_LIVE_KS = 4;
+  REVIEW_FIELD_LIVE_ELIMINATED = 5;
+  REVIEW_FIELD_LEADERBOARD_TEAM = 6;
+  REVIEW_FIELD_LEADERBOARD_TOTAL_POINTS = 7;
+  REVIEW_FIELD_RESULTS_TEAM = 8;
+  REVIEW_FIELD_RESULTS_TOTAL_FK = 9;
+  REVIEW_FIELD_RESULTS_TOTAL_POINTS = 10;
+}

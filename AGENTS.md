@@ -7,8 +7,8 @@ Guidance for coding agents working in this repository. This file is the single s
 - **Problem**: Eternal Return esports is broadcast on YouTube, but live scores are not shown per team in real time. Viewers have to work out for themselves how many points a team needs to reach the top 4 or win.
 - **Goal**: Read score changes from the stream with OCR and show standings plus advancement/win conditions in real time.
 - **Difficulty**: Medium overall. Most of the hard work is in the OCR core: one misread goes straight to every viewer, so stability matters more than anything.
-- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. The backend starts it over HTTP with the stream URL and the participating teams. tesseract runs in-process (~0.1 s per in-game frame). Scores are read with glyph templates and confirmed over several frames. On the full KEL Championship finals recording no wrong value got through (see "Accuracy" in [ocr_core/AGENTS.md](ocr_core/AGENTS.md)); not run on a live stream since. Backend and frontend have a folder and a guide, but no code.
-- **Next**: Run the new reader on a live stream, then send score events and deductions to the backend.
+- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. It can be started over HTTP with the stream URL and the participating teams; gRPC will replace that API (draft contract in `proto/`, not implemented). tesseract runs in-process (~0.1 s per in-game frame). Scores are read with glyph templates and confirmed over several frames. On the full KEL Championship finals recording no wrong value got through (see "Accuracy" in [ocr_core/AGENTS.md](ocr_core/AGENTS.md)); not run on a live stream since. Backend and frontend have a folder and a guide, but no code.
+- **Next**: Run the new reader on a live stream, implement the gRPC server in the OCR core, and start the backend with the score engine.
 
 ## Architecture
 
@@ -23,14 +23,18 @@ YouTube stream
                                                                       DB
 ```
 
+OCR core ↔ backend is gRPC. The OCR core is the server; the backend connects, starts a session and subscribes to its events.
+
 | Module | Domain | Stack | Difficulty | Status |
 | --- | --- | --- | --- | --- |
-| OCR core (`ocr_core/`) | Track score changes in the current stream. Detect the match state from the screen type and report it to the backend. Detect on-screen deduction notices (deaths to wild animals and the like) and report which team got one | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp | Medium-high | Stream input works; finds teams with a deduction; nothing is sent to the backend yet |
-| Backend (`backend/`) | Combine everything into the state of the whole match (rounds, totals, standings, checkpoints). Push live data to the frontend. Control the OCR core. Store past matches | FastAPI (Python everywhere) or Node/TypeScript, PostgreSQL, Redis, SSE | Medium-low | Not started |
+| OCR core (`ocr_core/`) | Track score changes in the current stream. Detect the match state from the screen type and report it to the backend. Detect on-screen deduction notices (deaths to wild animals and the like) and report which team got one | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp, gRPC (server, planned) | Medium-high | Stream input works; finds teams with a deduction; nothing is sent to the backend yet |
+| Backend (`backend/`) | Combine everything into the state of the whole match (rounds, totals, standings, checkpoints). Push live data to the frontend. Control the OCR core. Store past matches | Go, gRPC (client), PostgreSQL, SSE | Medium-low | Not started |
 | Frontend (`frontend/`) | Users: live score changes, gap to the teams above, points needed for a checkpoint in the next round, past matches. Admin: set the participating teams, request OCR start/stop, adjust scores | Next.js (React); admin pages in the same app behind auth | Low-medium | Not started |
 | DB (schema in `backend/`) | Per-round results of past matches | PostgreSQL | Low | Not started |
 
 - Decision: the OCR core takes a stream URL and reads the stream itself. The backend only hands over the URL and receives events. This is simpler than the backend relaying the stream.
+- Decision: the backend is written in Go and talks to the OCR core over gRPC. The reason is one typed contract for Go and Python, not speed: a 6-hour broadcast gave fewer than 600 events. Browsers still get SSE.
+- Decision: no Redis while there is a single backend process; it keeps the live state in memory.
 - Decision: match rules are calculated in the backend only. The OCR core reports what is on the screen, and the frontend shows what the backend sends. Neither works out standings, checkpoints or gaps itself.
 - Decision: admin pages control the OCR core through the backend, never directly.
 - Decision: the DB has no top-level folder. Only the backend touches it, so its schema and migrations live in `backend/`.
@@ -97,9 +101,16 @@ These hold across components. Each component's own AGENTS.md links here instead 
 
 - **Never auto-apply a doubtful value.** A field that could not be read, falls below `min_confidence`, or fails format validation goes into `review` for admin confirmation. Do not guess. Accuracy comes before speed. Manual adjustment in the admin page is the safety net.
 - **In-game values are provisional; results-screen values are final.** Waiting and camera screens are classified but not read, and the service keeps the last confirmed values.
-- **Result keys are a contract.** The keys from the OCR core's `FrameResult.flat()` (`round`, `slotN.ts`, `leaderboardN.score`, …) are shared with the label files and the future backend. If you change them, update `ocr_core/samples/labels.yaml`, the tests and the READMEs together.
-- **Teams come from the backend.** An admin sets the participating teams, and when the backend starts a stream (`POST /streams` on the OCR core, see `ocr_core/AGENTS.md`) it sends them as `[{"code": "GBA", "names": ["경북 어센더스", "Gyeongbuk Ascension"]}, ...]`. `code` is the team id in every OCR result; `names` are the aliases the OCR text is matched against. The OCR core keeps no team list of its own for streams.
-- **OCR core → backend events** must cover three things: match state (screen type, round number), score changes, and which team has a deduction (the team only, no points; one event per dead player; the team is empty when it could not be read, and an admin fills it in). The format is not defined yet, and neither is the SSE payload (backend → frontend). Define them here when they are, not in a component file.
+- **Result keys are a contract.** The keys from the OCR core's `FrameResult.flat()` (`round`, `slotN.ts`, `leaderboardN.score`, …) are shared with the label files and the tests. They stay inside the OCR core; the backend gets team codes instead of slot and rank keys. If you change them, update `ocr_core/samples/labels.yaml`, the tests and the READMEs together.
+- **Teams come from the backend.** An admin sets the participating teams, and the backend sends them when it starts a session (`StartSession`), each with a `code` (`GBA`) and `names` (`경북 어센더스`, `Gyeongbuk Ascension`). `code` is the team id in every OCR result; `names` are the aliases the OCR text is matched against. The OCR core keeps no team list of its own for streams.
+- **OCR core ↔ backend: [proto/er/ocr/v1/ocr.proto](proto/er/ocr/v1/ocr.proto)** (draft) is the only definition of the calls and events; field meanings are in its comments. Change it on a shared branch, run `buf lint proto`, and regenerate the code on both sides. The rules behind it:
+  - An event holds everything confirmed in one frame, and the backend applies it as a whole. Otherwise viewers could briefly see wrong standings.
+  - Events are numbered per session, and the OCR core keeps all of them until the next session. After a lost connection the backend continues from the last number it processed. Without this a missed change would leave a wrong score, and a missed deduction would never come again.
+  - If the OCR core restarts, the old session is gone. The backend starts a new one, keeps its own match state, and must not count a deduction twice that both sessions report.
+  - A leaderboard or results table is sent only when all 8 rows were confirmed and match the current frame. Rows confirmed one by one can mix a new team with an old score.
+  - A deduction names the team only, no points, one per dead player. The team is empty when it could not be read, and an admin fills it in.
+  - An unset field means "not known yet", never 0.
+- **Backend → frontend**: the SSE payload is not defined yet. Define it here when it is, not in a component file.
 
 ## Components
 
@@ -107,9 +118,10 @@ Each component has its own `AGENTS.md` for its domain, setup, commands, file lay
 
 | Path | Guide | Status |
 | --- | --- | --- |
-| `ocr_core/` | [ocr_core/AGENTS.md](ocr_core/AGENTS.md) | Reads a stream URL (yt-dlp + ffmpeg) and prints confirmed changes; HTTP API for the backend; ~0.1 s per in-game frame; no wrong value on the finals recording |
+| `ocr_core/` | [ocr_core/AGENTS.md](ocr_core/AGENTS.md) | Reads a stream URL (yt-dlp + ffmpeg) and prints confirmed changes; HTTP API to start and stop, to be replaced by gRPC; ~0.1 s per in-game frame; no wrong value on the finals recording |
 | `backend/` | [backend/AGENTS.md](backend/AGENTS.md) | Guide only, no code |
 | `frontend/` | [frontend/AGENTS.md](frontend/AGENTS.md) | Guide only, no code |
+| `proto/` | [ocr.proto](proto/er/ocr/v1/ocr.proto) | Contract between the OCR core and the backend. Draft; no code uses it yet |
 | `docs/` | [docs/rule.md](docs/rule.md) | Match rules for 2026 KEL |
 
 ## Roadmap
@@ -121,7 +133,7 @@ Steps 1, 2 and 4 are done for the KEL overlay on one full recording. Step 3 is o
 3. **Change detection** (OCR core, tolerance-based): skip regions that did not change; read team names once per slot.
 4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number and the cumulative totals never go down during a match, TS and KS never go down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. TS and KS never include deductions, so a drop within a round is a misread (they do start over from 0 each round). A cumulative total can drop only if a deduction is larger than the round score. On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
 5. **Score engine** (backend): scoring, ranking, checkpoints and win conditions from [docs/rule.md](docs/rule.md) as pure logic with tests. It can be built and tested without OCR.
-6. **Events and match state**: define the OCR event format, apply events in the backend, store round results in the DB.
+6. **Events and match state**: the event format is drafted in `proto/`. Implement the gRPC server in the OCR core, apply events in the backend, store round results in the DB.
 7. **Live page and admin page** (frontend): define the SSE payload, then build the user pages and the admin controls.
 
 ## Risks
@@ -136,7 +148,8 @@ Steps 1, 2 and 4 are done for the KEL overlay on one full recording. Step 3 is o
 - [x] Where does the deduction notice appear, and with what wording? In the kill feed and in a box on the left, see the same section.
 - [ ] Does a death to a wild animal really look the same in the kill feed apart from the word? Not seen on screen yet.
 - [ ] Has Nimble Neuron been asked whether server-side stream analysis is allowed?
-- [ ] Backend stack: FastAPI or Node/TypeScript?
+- [x] Backend stack? Go, with gRPC to the OCR core.
+- [ ] How does an admin correction reach the OCR core? The draft has no call for it: the backend keeps the corrected value, but the OCR core goes on comparing with its own.
 
 Questions about the rules themselves are listed in [docs/rule.md](docs/rule.md) under `규정에 답이 없는 것`.
 

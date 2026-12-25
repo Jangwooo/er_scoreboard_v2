@@ -46,7 +46,9 @@ python scripts/build_glyphs.py samples/videos/frames/eng   # rebuild the glyph t
 
 ## Stream API
 
-The backend starts reading a stream with one HTTP request; only one match is read at a time.
+**To be replaced by gRPC.** The contract with the backend is [ocr.proto](../proto/er/ocr/v1/ocr.proto) (draft, not implemented). The HTTP API below is what runs today; remove it once the gRPC server works, since nothing else uses it.
+
+One HTTP request starts reading a stream; only one match is read at a time.
 
 ```
 POST   /streams  {"url": "https://www.youtube.com/watch?v=...",
@@ -60,7 +62,7 @@ DELETE /streams  → stop
 - YouTube links are resolved with yt-dlp; local files and other URLs go straight to ffmpeg. ffmpeg samples `stream.fps` frames per second (default 1) scaled to 1920×1080.
 - Live input drops stale frames and always reads the newest one if OCR falls behind; files are read frame by frame without dropping.
 - Confirmed changes are printed to stdout per frame (`ocr_core/changes.py`, see "Confirming values"). Waiting and camera screens only print the screen switch.
-- The score event format sent to the backend is not defined yet; output is console only.
+- Output is console only.
 
 ## Pipeline
 
@@ -180,7 +182,7 @@ Benchmark on the 40 known numbers:
 
 ## Not implemented yet
 
-- No output to the backend: score changes, match state and deductions only go to the console.
+- No gRPC server and no output to the backend: score changes, match state and deductions only go to the console. `ChangeTracker` confirms field by field, so the server has to group fields per team and hold a leaderboard or results table back until all 8 rows match the frame (on the finals recording 81 frames had a mixed or unfinished table).
 - No region-level change detection; every sampled frame is fully read (roadmap step 3). Team names are the only fields still read by tesseract every frame.
 
 ## Known limitations
