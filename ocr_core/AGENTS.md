@@ -6,7 +6,7 @@ Guidance for working in `ocr_core/`. The plan, broadcast screens, shared contrac
 
 - **Score changes**: track every score change in the current stream.
 - **Match state**: detect it from the screen type and the round number, and report it to the backend.
-- **Deductions**: detect causes such as deaths to wild animals, and report them as candidates.
+- **Deduction notices**: detect the on-screen notice and report which team got one. Nothing else: no points, no recalculation. The scores read here never include deductions, so validation has no deduction case, and a score that drops within a round is a misread.
 
 Not in this module: totals, standings, checkpoints and win conditions (backend).
 
@@ -115,7 +115,7 @@ Benchmark on the 40 known numbers:
 ## Not implemented yet
 
 - No output to the backend: score changes and match state only go to the console.
-- No deduction detection. How the broadcast shows an unattributed death is not known yet (see the open questions in the root AGENTS.md).
+- No detection of deduction notices. Their position and wording still have to be collected from the recordings.
 - No multi-frame voting or rule checks: a single-frame misread shows up as a change (roadmap step 4).
 - No region-level change detection; every sampled frame is fully read (roadmap step 3).
 - Digits are still read by tesseract; `matchTemplate` is only used for the skull mark.
@@ -130,7 +130,6 @@ Benchmark on the 40 known numbers:
   - Elimination marks flip False↔True; the 0.80 skull threshold looks wrong for compressed live video.
   - Round read as 30 for one frame; 1–2 s `unknown` frames appear mid in-game.
   - tesseract prints debug statistics (`Total count=0 …`) to the console for empty crops.
-- Negative scores cannot be read: the `number_kinds` patterns in `layout.yaml` have no minus sign, so such a value would go to `review`. Deductions make a negative round score possible; whether the broadcast ever shows one is unknown.
 - The result cache only hits on byte-identical crops; live video has compression noise, so the hit rate may be low.
 - Teams NRG, GIN, JSD, BS: only the codes are confirmed; name mappings are guesses.
 - The skull template comes from a single sample scene; the 0.80 threshold is untested at other resolutions or compression levels.

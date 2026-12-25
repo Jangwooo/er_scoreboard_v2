@@ -16,16 +16,16 @@ Guidance for coding agents working in this repository. This file is the single s
 YouTube stream
       │
       ▼
-  OCR core ──match state, score changes, deduction candidates──▶ Backend ──SSE──▶ Frontend: user pages
-      ▲                                                          │  │  ▲
-      └───────────────── start / stop, teams ────────────────────┘  │  └── teams, OCR control, adjustments ── Frontend: admin pages
-                                                                    ▼
-                                                                    DB
+  OCR core ──match state, score changes, teams with a deduction──▶ Backend ──SSE──▶ Frontend: user pages
+      ▲                                                            │  │  ▲
+      └───────────────── start / stop, teams ──────────────────────┘  │  └── teams, OCR control, adjustments ── Frontend: admin pages
+                                                                      ▼
+                                                                      DB
 ```
 
 | Module | Domain | Stack | Difficulty | Status |
 | --- | --- | --- | --- | --- |
-| OCR core (`ocr_core/`) | Track score changes in the current stream. Detect the match state from the screen type and report it to the backend. Detect deduction causes such as deaths to wild animals | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp | Medium-high | Stream input works; nothing is sent to the backend yet; no deduction detection |
+| OCR core (`ocr_core/`) | Track score changes in the current stream. Detect the match state from the screen type and report it to the backend. Detect on-screen deduction notices (deaths to wild animals and the like) and report which team got one | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp | Medium-high | Stream input works; nothing is sent to the backend yet; no deduction detection |
 | Backend (`backend/`) | Combine everything into the state of the whole match (rounds, totals, standings, checkpoints). Push live data to the frontend. Control the OCR core. Store past matches | FastAPI (Python everywhere) or Node/TypeScript, PostgreSQL, Redis, SSE | Medium-low | Not started |
 | Frontend (`frontend/`) | Users: live score changes, gap to the teams above, points needed for a checkpoint in the next round, past matches. Admin: set the participating teams, request OCR start/stop, adjust scores | Next.js (React); admin pages in the same app behind auth | Low-medium | Not started |
 | DB (schema in `backend/`) | Per-round results of past matches | PostgreSQL | Low | Not started |
@@ -48,7 +48,7 @@ YouTube stream
 What every module has to account for:
 
 - **Kills are not kill points.** A kill is worth 0.5 or 1 KS depending on when and where it happens. Scores move in steps of 0.5 and are never rounded to integers.
-- **Scores can go down.** An unattributed death (wild animals, restricted area) costs the team 1 point while 3 or more teams are left, and operational penalties can arrive after a round has ended. Keep deductions separate from round scores and recalculate standings and checkpoints when one is added.
+- **On-screen scores do not include deductions.** The broadcast only shows a notice that a team got one; TS, KS, the leaderboard and the results screen stay as they were. The OCR core therefore has no deduction rules and only reports which team has a deduction. The backend keeps deductions separate, subtracts them from the totals, and recalculates standings and checkpoints when one is added, even after the round has ended.
 - **Two match formats.** The 6-round points format sends the top 4 through and has no checkpoints. The checkpoint format runs 5–9 rounds.
 - **Checkpoints are fixed at the start of a round** from the standings so far. Points scored during the round do not grant one retroactively.
 - **Never show "advancement confirmed" or "eliminated" from a maximum round score.** Revives mean a round has no upper limit.
@@ -57,7 +57,7 @@ What every module has to account for:
 
 ### What the service shows
 
-- **Provisional total** = cumulative total through the previous round + current round TS. The in-game leaderboard only updates at the end of a round, so this value is needed during a round. (TS meaning is still a hypothesis; see below.)
+- **Provisional total** = cumulative total through the previous round + current round TS − deductions. The first two come from the screen, the deductions from the backend's own records. The in-game leaderboard only updates at the end of a round, so this value is needed during a round. (TS meaning is still a hypothesis; see below.)
 - **Both formats**: provisional standings and each team's gap to the teams above it.
 - **6-round points format**: the gap to the 4th-place cutoff.
 - **Checkpoint format**: which teams hold a checkpoint this round and which of them are still alive, plus the points each other team needs to hold one next round. That is the gap to the last team inside next round's checkpoint count, with ties settled by the ranking rules rather than by totals alone. If every holder is eliminated, no one can win this round.
@@ -77,7 +77,7 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 
 ### What we know about the in-game screen
 
-- Each team panel has a "TS 5.0 KS 4.0" line. KS = kill points. TS is believed to be kill points + currently guaranteed placement points, i.e. this round's score so far. Evidence: TS−KS was 1.0 for every surviving team and 0 only for the eliminated team. **Unverified; check against VODs.** Whether TS also reflects deductions is unknown.
+- Each team panel has a "TS 5.0 KS 4.0" line. KS = kill points. TS is believed to be kill points + currently guaranteed placement points, i.e. this round's score so far. Evidence: TS−KS was 1.0 for every surviving team and 0 only for the eliminated team. **Unverified; check against VODs.**
 - The bottom-right LEADERBOARD (93, 75, 66, …) is the cumulative total through the previous round and only updates when a round ends (confirmed).
 - The team panel slots (01–08, left to right) are fixed and not sorted by score. Only the spectated team's panel moves up (by 30 px), and its TS/KS line moves with it, so the vertical position is searched per slot.
 - Team names appear in three forms: Korean full name (waiting), English panel name, sometimes truncated ("Gyeongbuk Ascen..."), and a 3-letter code (leaderboard). An alias table maps them to one id.
@@ -88,11 +88,11 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 
 These hold across components. Each component's own AGENTS.md links here instead of repeating them.
 
-- **Never auto-apply a doubtful value.** A field that could not be read, falls below `min_confidence`, or fails format validation goes into `review` for admin confirmation. Do not guess. Accuracy comes before speed. Manual adjustment in the admin page is the safety net. The same goes for a deduction the OCR core suspects but cannot confirm.
+- **Never auto-apply a doubtful value.** A field that could not be read, falls below `min_confidence`, or fails format validation goes into `review` for admin confirmation. Do not guess. Accuracy comes before speed. Manual adjustment in the admin page is the safety net.
 - **In-game values are provisional; results-screen values are final.** Waiting and camera screens are classified but not read, and the service keeps the last confirmed values.
 - **Result keys are a contract.** The keys from the OCR core's `FrameResult.flat()` (`round`, `slotN.ts`, `leaderboardN.score`, …) are shared with the label files and the future backend. If you change them, update `ocr_core/samples/labels.yaml`, the tests and the READMEs together.
 - **Teams come from the backend.** An admin sets the participating teams, and when the backend starts a stream (`POST /streams` on the OCR core, see `ocr_core/AGENTS.md`) it sends them as `[{"code": "GBA", "names": ["경북 어센더스", "Gyeongbuk Ascension"]}, ...]`. `code` is the team id in every OCR result; `names` are the aliases the OCR text is matched against. The OCR core keeps no team list of its own for streams.
-- **OCR core → backend events** must cover three things: match state (screen type, round number), score changes, and deduction candidates. The format is not defined yet, and neither is the SSE payload (backend → frontend). Define them here when they are, not in a component file.
+- **OCR core → backend events** must cover three things: match state (screen type, round number), score changes, and which team has a deduction (the team only, no points). The format is not defined yet, and neither is the SSE payload (backend → frontend). Define them here when they are, not in a component file.
 
 ## Components
 
@@ -109,10 +109,10 @@ Each component has its own `AGENTS.md` for its domain, setup, commands, file lay
 
 The most important thing now is measuring accuracy on real broadcast frames; 4 samples say nothing about a full broadcast.
 
-1. **Label VOD frames** (OCR core): collect frames from the local recordings in `ocr_core/samples/videos/`, label ground truth and extend the evaluation script. Verify the TS meaning (kills + guaranteed placement points) at the same time, and look for how the broadcast shows deductions.
+1. **Label VOD frames** (OCR core): collect frames from the local recordings in `ocr_core/samples/videos/`, label ground truth and extend the evaluation script. Verify the TS meaning (kills + guaranteed placement points) at the same time, and collect frames that show a deduction notice.
 2. **Digit template matching** (OCR core): digits use a fixed font, so replace tesseract with a template-matching classifier that reads in milliseconds. Keep tesseract for team names and labels only. Less urgent now that in-process libtesseract reads an in-game frame in ~0.1 s; mainly worth it if accuracy on VODs is better.
 3. **Change detection** (OCR core, tolerance-based): skip regions that did not change; read team names once per slot.
-4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number never goes down during a match, KS never goes down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. A drop in TS or in a cumulative total is not automatically a misread; it may be a deduction. On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
+4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number and the cumulative totals never go down during a match, TS and KS never go down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. On-screen scores do not include deductions, so any such drop is a misread (TS and KS do start over from 0 each round). On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
 5. **Score engine** (backend): scoring, ranking, checkpoints and win conditions from [docs/rule.md](docs/rule.md) as pure logic with tests. It can be built and tested without OCR.
 6. **Events and match state**: define the OCR event format, apply events in the backend, store round results in the DB.
 7. **Live page and admin page** (frontend): define the SSE payload, then build the user pages and the admin controls.
@@ -126,7 +126,7 @@ The most important thing now is measuring accuracy on real broadcast frames; 4 s
 ## Open questions
 
 - [ ] Is TS really kills + currently guaranteed placement points?
-- [ ] How does the broadcast show an unattributed death and its deduction? Does TS drop, and can it go below 0?
+- [ ] Where on the screen does the deduction notice appear, and with what wording?
 - [ ] Has Nimble Neuron been asked whether server-side stream analysis is allowed?
 - [ ] Backend stack: FastAPI or Node/TypeScript?
 

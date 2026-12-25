@@ -17,7 +17,7 @@ Guidance for working in `frontend/`. The plan, shared contracts and conventions 
 
 - Set the participating teams of a match (code and names; the OCR core matches on-screen text against them).
 - Request OCR start and stop, and see its status.
-- Confirm or correct values in `review`, adjust scores, and enter penalties.
+- Confirm or correct values in `review`, adjust scores, and enter the points and reason of a deduction.
 
 ## Rules
 
