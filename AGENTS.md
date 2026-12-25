@@ -8,7 +8,7 @@ Guidance for coding agents working in this repository. This file is the single s
 - **Goal**: Read score changes from the stream with OCR and show standings plus advancement/win conditions in real time.
 - **Difficulty**: Medium overall. Most of the hard work is in the OCR core: one misread goes straight to every viewer, so stability matters more than anything.
 - **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. The backend starts it over HTTP with the stream URL and the participating teams. tesseract runs in-process (~0.1 s per in-game frame). Scores are read with glyph templates and confirmed over several frames. On the full KEL Championship finals recording no wrong value got through (see "Accuracy" in [ocr_core/AGENTS.md](ocr_core/AGENTS.md)); not run on a live stream since. Backend and frontend have a folder and a guide, but no code.
-- **Next**: Run the new reader on a live stream, detect deduction notices, then send score events to the backend.
+- **Next**: Run the new reader on a live stream, then send score events and deductions to the backend.
 
 ## Architecture
 
@@ -25,7 +25,7 @@ YouTube stream
 
 | Module | Domain | Stack | Difficulty | Status |
 | --- | --- | --- | --- | --- |
-| OCR core (`ocr_core/`) | Track score changes in the current stream. Detect the match state from the screen type and report it to the backend. Detect on-screen deduction notices (deaths to wild animals and the like) and report which team got one | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp | Medium-high | Stream input works; nothing is sent to the backend yet; no deduction detection |
+| OCR core (`ocr_core/`) | Track score changes in the current stream. Detect the match state from the screen type and report it to the backend. Detect on-screen deduction notices (deaths to wild animals and the like) and report which team got one | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp | Medium-high | Stream input works; finds teams with a deduction; nothing is sent to the backend yet |
 | Backend (`backend/`) | Combine everything into the state of the whole match (rounds, totals, standings, checkpoints). Push live data to the frontend. Control the OCR core. Store past matches | FastAPI (Python everywhere) or Node/TypeScript, PostgreSQL, Redis, SSE | Medium-low | Not started |
 | Frontend (`frontend/`) | Users: live score changes, gap to the teams above, points needed for a checkpoint in the next round, past matches. Admin: set the participating teams, request OCR start/stop, adjust scores | Next.js (React); admin pages in the same app behind auth | Low-medium | Not started |
 | DB (schema in `backend/`) | Per-round results of past matches | PostgreSQL | Low | Not started |
@@ -79,7 +79,10 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 ### What we know about the in-game screen
 
 - Each team panel has a "TS 5.0 KS 4.0" line. KS = kill points. TS = kill points + currently guaranteed placement points, i.e. this round's score so far. Confirmed on the KEL Championship finals: 6,927 fully read frames fit the placement table, and the last TS matches the results screen except for deductions.
-- A death without a killer costs the team 1 point (exception: only 2 teams left, see docs/rule.md). The top-right kill feed shows it for about 5 s as `금지구역 💀 [5] DG_Curry`, with the cause where the killer's team number and name would be. Only `금지구역` (restricted area) was seen so far; other causes, such as wild animals, are expected to change only that word (user, not seen on screen yet). So recognize the notice by the missing killer number, not by the word. Two other lines have no killer either and are not deductions: `전멸 💀 [2] DAEJEON AutoArms` (team wiped out) and a green heart (revive).
+- A death without a killer costs the team 1 point (exception: only 2 teams left, see docs/rule.md). It shows up in two places:
+  - The top-right kill feed, for about 7 s: `금지구역 💀 [5] DG_Curry`, with the cause where the killer's team number and name would be. The number is the panel slot, which gives the team.
+  - A box at the left edge, middle height, for about 3 s: `플레이어 사망 / 원인: 금지구역`. It names no team. It can be missed: in the All-Star match a split screen covered it, and only the kill feed showed the death afterwards.
+- Only `금지구역` (restricted area) was seen so far; other causes, such as wild animals, are expected to change only that word (user, not seen on screen yet). So recognize the death by the missing killer number and by the box title, not by the cause. Two other kill-feed lines have no killer either and are not deductions: `전멸 💀 [2] DAEJEON AutoArms` (team wiped out) and a green heart (revive).
 - A skull on a portrait does not mean the team is out; it also shows for one dead or respawning player.
 - Round 1 has no LEADERBOARD (a logo is shown instead), and an ad covers the bottom of the screen for about 15 s at the start of a round.
 - The bottom-right LEADERBOARD (93, 75, 66, …) is the cumulative total through the previous round and only updates when a round ends (confirmed).
@@ -96,7 +99,7 @@ These hold across components. Each component's own AGENTS.md links here instead 
 - **In-game values are provisional; results-screen values are final.** Waiting and camera screens are classified but not read, and the service keeps the last confirmed values.
 - **Result keys are a contract.** The keys from the OCR core's `FrameResult.flat()` (`round`, `slotN.ts`, `leaderboardN.score`, …) are shared with the label files and the future backend. If you change them, update `ocr_core/samples/labels.yaml`, the tests and the READMEs together.
 - **Teams come from the backend.** An admin sets the participating teams, and when the backend starts a stream (`POST /streams` on the OCR core, see `ocr_core/AGENTS.md`) it sends them as `[{"code": "GBA", "names": ["경북 어센더스", "Gyeongbuk Ascension"]}, ...]`. `code` is the team id in every OCR result; `names` are the aliases the OCR text is matched against. The OCR core keeps no team list of its own for streams.
-- **OCR core → backend events** must cover three things: match state (screen type, round number), score changes, and which team has a deduction (the team only, no points). The format is not defined yet, and neither is the SSE payload (backend → frontend). Define them here when they are, not in a component file.
+- **OCR core → backend events** must cover three things: match state (screen type, round number), score changes, and which team has a deduction (the team only, no points; one event per dead player; the team is empty when it could not be read, and an admin fills it in). The format is not defined yet, and neither is the SSE payload (backend → frontend). Define them here when they are, not in a component file.
 
 ## Components
 
@@ -113,7 +116,7 @@ Each component has its own `AGENTS.md` for its domain, setup, commands, file lay
 
 Steps 1, 2 and 4 are done for the KEL overlay on one full recording. Step 3 is optional now that a frame takes ~0.1 s.
 
-1. **Label VOD frames** (OCR core): collect frames from the local recordings in `ocr_core/samples/videos/`, label ground truth and extend the evaluation script. Verify the TS meaning (kills + guaranteed placement points) at the same time, and collect frames that show a deduction notice.
+1. **Label VOD frames** (OCR core): collect frames from the local recordings in `ocr_core/samples/videos/`, label ground truth and extend the evaluation script. Still missing: a death with a cause other than `금지구역`.
 2. **Digit template matching** (OCR core): digits use a fixed font, so replace tesseract with a template-matching classifier that reads in milliseconds. Keep tesseract for team names and labels only. Less urgent now that in-process libtesseract reads an in-game frame in ~0.1 s; mainly worth it if accuracy on VODs is better.
 3. **Change detection** (OCR core, tolerance-based): skip regions that did not change; read team names once per slot.
 4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number and the cumulative totals never go down during a match, TS and KS never go down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. TS and KS never include deductions, so a drop within a round is a misread (they do start over from 0 each round). A cumulative total can drop only if a deduction is larger than the round score. On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
@@ -130,7 +133,7 @@ Steps 1, 2 and 4 are done for the KEL overlay on one full recording. Step 3 is o
 ## Open questions
 
 - [x] Is TS really kills + currently guaranteed placement points? Yes, see "What we know about the in-game screen".
-- [x] Where does the deduction notice appear, and with what wording? In the kill feed, see the same section.
+- [x] Where does the deduction notice appear, and with what wording? In the kill feed and in a box on the left, see the same section.
 - [ ] Does a death to a wild animal really look the same in the kill feed apart from the word? Not seen on screen yet.
 - [ ] Has Nimble Neuron been asked whether server-side stream analysis is allowed?
 - [ ] Backend stack: FastAPI or Node/TypeScript?
