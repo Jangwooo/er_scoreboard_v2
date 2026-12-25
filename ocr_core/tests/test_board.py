@@ -123,6 +123,28 @@ def test_font_with_fixed_decimals_needs_the_point(config):
     assert font.read(cell(font, "20.0", True, skip=".")).text == ""
 
 
+@pytest.mark.parametrize("name", ["tsks", "leaderboard", "results", "s13_kills", "s13_total", "s13_board"])
+def test_line_across_the_cell_does_not_blow_up(config, monkeypatch, name):
+    """2026-12-25 라이브: 화면 전환 때 숫자 칸에 가로줄이 걸려, 폭 1px 소수점으로 나누는 경우의 수가 폭발해 판독이 멈춤"""
+    font = config.glyph_font(name)
+    calls = 0
+    score = type(font)._score
+
+    def counted(self, *args):
+        nonlocal calls
+        calls += 1
+        assert calls < 20_000
+        return score(self, *args)
+
+    monkeypatch.setattr(type(font), "_score", counted)
+    h = font.glyphs[0].image.shape[0]
+    for bottom in range(1, 6):
+        gray = np.full((h + 12, 72), 20, np.uint8)
+        gray[h + 6 - bottom - 2:h + 6 - bottom, 6:66] = 255
+        font.read(255 - gray if font.invert else gray)
+        calls = 0
+
+
 def test_known_font_does_not_fall_back(config):
     """화면이 어둡게 전환되는 동안 견본으로 못 읽는 표를 처음 보는 글꼴로 보면 42.5 가 425 로 읽힘"""
     calls = []

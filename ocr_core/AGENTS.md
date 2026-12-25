@@ -223,7 +223,7 @@ The cross-component rules (doubtful values go to `review`, provisional vs final 
 
 ## Testing
 
-- Run `pytest` after every change; everything must pass (88 tests today).
+- Run `pytest` after every change; everything must pass (94 tests today).
 - For changes to reading or confirming, also rescan the finals recording and compare with "Accuracy". 틀림 (wrong) must stay 0.
 - `tests/test_samples.py` is a regression test on real broadcast frames from `samples/labels.yaml` and `samples/super_masters_s13/labels.yaml`. If it fails, accuracy dropped: do not edit expected values to make it pass. Change a label only with evidence the label itself is wrong.
 - When handling a new screen or tournament, add frames to `samples/` and their ground truth to `labels.yaml` (format in `labels.example.yaml`). Prefer real 1920×1080 stream frames over phone screenshots.

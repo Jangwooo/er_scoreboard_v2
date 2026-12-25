@@ -103,7 +103,17 @@ class GlyphFont:
             return UNREADABLE
         return GlyphText(*ranked[0])
 
-    def _read_run(self, gray: np.ndarray, run: Run) -> GlyphText:
+    def _read_run(self, gray: np.ndarray, run: Run, done: dict[int, GlyphText] | None = None) -> GlyphText:
+        """덩어리 하나. done 은 덩어리 안의 시작 위치 → 거기부터 끝까지 읽은 결과입니다.
+
+        같은 위치를 다시 계산하면 폭 1px 인 소수점이 어디에나 맞는 가로줄에서 경우의 수가 폭발해 끝나지 않습니다.
+        """
+        done = {} if done is None else done
+        if run[0] not in done:
+            done[run[0]] = self._split_run(gray, run, done)
+        return done[run[0]]
+
+    def _split_run(self, gray: np.ndarray, run: Run, done: dict[int, GlyphText]) -> GlyphText:
         single = self._match(gray, run)
         if single.score or run[1] - run[0] <= self.max_ink:
             return single
@@ -115,7 +125,7 @@ class GlyphFont:
                 continue
             head = self._match(gray, (run[0], cut))
             for start in (cut, cut + 1):
-                tail = self._read_run(gray, (start, run[1])) if head.score and start < run[1] else UNREADABLE
+                tail = self._read_run(gray, (start, run[1]), done) if head.score and start < run[1] else UNREADABLE
                 if tail.score and min(head.score, tail.score) > best.score:
                     best = GlyphText(head.text + tail.text, min(head.score, tail.score))
         return best
