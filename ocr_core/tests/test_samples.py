@@ -1,4 +1,7 @@
-"""실제 중계 프레임 회귀 테스트. samples/ 의 라벨 파일마다 그 대회의 참가팀으로 읽습니다."""
+"""실제 중계 프레임 회귀 테스트. samples/ 의 라벨 파일마다 그 대회의 참가팀으로 읽습니다.
+
+방송 화면은 git 에 올리지 않으므로 이미지가 없는 환경에서는 건너뜁니다.
+"""
 
 import json
 from functools import lru_cache
@@ -35,6 +38,8 @@ def core_for():
 @pytest.mark.skipif(not FRAMES, reason="samples/ 에 라벨 없음")
 @pytest.mark.parametrize("label", FRAMES, ids=[f.image.name for f in FRAMES])
 def test_sample_frame(core_for, label):
+    if not label.image.exists():
+        pytest.skip(f"샘플 이미지 없음: {label.image.name}")
     flat = core_for(label.teams).process(load_image(label.image), label.crop).flat()
     wrong = {k: (exp, flat.get(k)) for k, exp in label.expected.items() if flat.get(k) != exp}
     assert not wrong, f"정답과 다른 필드 (정답, 읽음): {wrong}"

@@ -224,6 +224,10 @@ __marimo__/
 sample_eng.mp4
 sample_kor.mp4
 /ocr_core/samples/videos/
+# Broadcast screenshots stay local too; only their ground truth (yaml, json) is committed
+/ocr_core/samples/**/*.jpg
+/ocr_core/samples/**/*.jpeg
+/ocr_core/samples/**/*.png
 *.mp4
 *.mkv
 *.webm

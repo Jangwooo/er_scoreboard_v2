@@ -123,7 +123,7 @@ with OcrCore() as core:
 | `config/teams.yaml` | 팀 별칭 표 (CIRCUIT 3 샘플에서 옮김, 코드↔이름 대응 일부는 추정) |
 | `config/templates/glyphs/` | 글꼴별 숫자·라벨 견본. `scripts/build_glyphs.py`로 만듦 |
 | `config/templates/death/` | 감점 감지용 견본(상자 제목, 해골, 팀 번호 칸). 같은 스크립트로 만듦 |
-| `samples/` | 샘플 프레임과 정답 라벨 `labels.yaml` |
+| `samples/` | 정답 라벨 `labels.yaml`과 샘플 프레임. 이미지와 영상은 git에 올리지 않고 로컬에만 둠 |
 | `samples/kel_championship_finals/` | KEL 챔피언십 결승 녹화의 정답 (무작위 96장, 집계 화면 7장, 감점 2건, 팀 목록) |
 | `samples/super_masters_s13/` | 슈퍼 마스터즈 시즌13 라이브의 프레임 두 장과 정답, 집계 화면 값, 팀 목록 |
 | `ocr_core/frame.py` | 정규화, crop, 색상 비율, 템플릿 매칭 |
@@ -184,7 +184,7 @@ pytest
 - `test_pipeline_synthetic.py`: 설정 좌표대로 그린 합성 프레임으로 파이프라인 전체를 tesseract와 함께 돌립니다. 실제 방송 정확도가 아니라, 구성 요소가 서로 맞물리는지를 확인합니다.
 - `test_board.py`: `LEADERBOARD` 글자로 표 찾기, 배치가 다른 집계 화면, 소수점과 글꼴 처리를 확인합니다.
 - `test_deaths.py`: 킬 로그 줄과 알림 상자 감지, 사망 한 건에 한 번만 알리는지를 확인합니다.
-- `test_samples.py`: `samples/labels.yaml`과 `samples/super_masters_s13/labels.yaml`의 실제 프레임으로 회귀 테스트를 합니다.
+- `test_samples.py`: `samples/labels.yaml`과 `samples/super_masters_s13/labels.yaml`의 실제 프레임으로 회귀 테스트를 합니다. 이미지는 git에 없으므로, 로컬에 없으면 건너뜁니다.
 - `test_stream.py`: 변경 추적, 참가팀 요청 검증, 소스 판별, ffmpeg 프레임 읽기를 확인합니다(ffmpeg가 없으면 마지막 테스트는 건너뜀).
 
 ## 아직 하지 않은 것

@@ -120,7 +120,7 @@ A death without a killer shows in two places (`deaths.py`, coordinates under `in
 | `config/teams.yaml` | Team alias table |
 | `config/templates/glyphs/` | Digit and label templates per font, built by `scripts/build_glyphs.py` |
 | `config/templates/death/` | Box title, skull and team number templates for `deaths.py`, same script |
-| `samples/` | Sample frames and ground truth `labels.yaml` |
+| `samples/` | Ground truth `labels.yaml` and the sample frames. Images and videos are git-ignored and stay local |
 | `samples/videos/` | Local recordings for VOD work, git-ignored: `sample_eng.mp4` (6.2 h) is the 2026 KEL Championship finals, rounds 1–7; `sample_kor.mp4` (4.6 h) is the 2026 All-Star match with a different overlay. Both 1920×1080 |
 | `samples/super_masters_s13/` | Live run on 2026-12-25 (Super Masters season 13, KEL group A): two labeled frames, the results screens and the team list |
 | `samples/kel_championship_finals/` | Ground truth for `sample_eng.mp4`: 96 random frames, the 7 results screens, the 2 deductions and the team list |
@@ -244,7 +244,8 @@ The cross-component rules (doubtful values go to `review`, provisional vs final 
 - Run `pytest` after every change; everything must pass (94 tests today).
 - For changes to reading or confirming, also rescan the finals recording and compare with "Accuracy". 틀림 (wrong) must stay 0.
 - `tests/test_samples.py` is a regression test on real broadcast frames from `samples/labels.yaml` and `samples/super_masters_s13/labels.yaml`. If it fails, accuracy dropped: do not edit expected values to make it pass. Change a label only with evidence the label itself is wrong.
-- When handling a new screen or tournament, add frames to `samples/` and their ground truth to `labels.yaml` (format in `labels.example.yaml`). Prefer real 1920×1080 stream frames over phone screenshots.
+- The images are not in git, so this test is skipped on a machine without them: run it where they exist before trusting a green run.
+- When handling a new screen or tournament, add frames to `samples/` (local only) and commit their ground truth in `labels.yaml` (format in `labels.example.yaml`). Prefer real 1920×1080 stream frames over phone screenshots.
 - Keep the logic tests (`test_digits.py`, `test_teams.py`, `test_classifier.py`) runnable without tesseract.
 - For changes that affect speed, report processing time before and after.
 
