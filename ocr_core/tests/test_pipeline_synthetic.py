@@ -127,3 +127,23 @@ def test_normalize_crop_removes_margins(config):
     out = normalize(padded, config.frame_size, crop=(100, 0, 1920, 1080))
     assert out.shape == (1080, 1920, 3)
     assert (out == img).all()
+
+
+@requires_tesseract
+@pytest.mark.parametrize("bar, ink", [((160, 47, 48), (255, 255, 255)), ((248, 255, 158), (60, 50, 10)), ((30, 30, 200), (90, 230, 250))])
+def test_ingame_is_found_whatever_the_bar_color(config, bar, ink):
+    """대회나 시즌이 바뀌어 상단 바의 색이 달라져도 인게임과 라운드 번호를 읽습니다."""
+    img = synth.ingame_frame(config, 5, SLOTS, LEADERBOARD, bar=bar, ink=ink)
+    with OcrCore(config) as core:
+        r = core.process(img)
+    assert (r.screen, r.round) == ("ingame", 5)
+    assert [(s.ts.value, s.ks.value) for s in r.slots] == [(s["ts"], s["ks"]) for s in SLOTS]
+
+
+@requires_tesseract
+def test_highlight_replay_is_not_ingame(config):
+    """HIGHLIGHTS 재방송에는 하단 패널이 그대로 있지만 "ROUND n" 이 없습니다."""
+    img = synth.ingame_frame(config, 5, SLOTS, LEADERBOARD)
+    synth.fill(img, config.layout["ingame"]["round_digit"]["box"], synth.BG)
+    with OcrCore(config) as core:
+        assert core.process(img).screen != "ingame"

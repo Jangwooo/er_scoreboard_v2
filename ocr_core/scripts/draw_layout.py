@@ -51,7 +51,7 @@ def main() -> int:
 
     ig = L["ingame"]
     rect(canvas, ig["round_box"], WHITE, "round")
-    rect(canvas, ig["round_digit_box"], WHITE)
+    rect(canvas, ig["round_digit"]["box"], WHITE)
     slots = ig["slots"]
     for i in range(slots["count"]):
         for y in slots["y_candidates"]:

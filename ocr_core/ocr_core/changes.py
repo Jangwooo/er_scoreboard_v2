@@ -46,6 +46,8 @@ class _DeathLine:
     age: int = 0  # 마지막으로 읽은 뒤 지난 프레임 수
     players: Counter = field(default_factory=Counter)  # 읽은 이름 → 횟수
     teams: set[str] = field(default_factory=set)
+    has_killer: bool = False  # 한 번이라도 처치자가 보였으면 일반 킬
+    boxed: bool = False  # 이 줄이 보이는 동안 사망 상자도 나옴
     reported: bool = False
 
     @property
@@ -77,8 +79,9 @@ class FrameChanges:
 
 
 class ChangeTracker:
-    def __init__(self, votes: int = 2, window: int = 3, round_votes: int = 10, review_after: int = 10, death_memory: int = 10) -> None:
+    def __init__(self, votes: int = 2, window: int = 3, round_votes: int = 10, review_after: int = 10, death_memory: int = 10, death_votes_no_box: int = 4) -> None:
         self.votes, self.window, self.round_votes, self.review_after = votes, window, round_votes, review_after
+        self.death_votes_no_box = death_votes_no_box
         self.death_memory = death_memory  # 이 프레임 수 안에 다시 보인 같은 줄은 같은 사망
         self.values: dict[str, object] = {}  # 필드 키 → 확정값
         self.screen: str | None = None
@@ -174,22 +177,26 @@ class ChangeTracker:
             line = self._death_line(reading)
             line.age = 0
             line.players[reading.player] += 1
+            line.has_killer |= reading.has_killer
             if reading.team_id:
                 line.teams.add(reading.team_id)
-            if line.reported or line.seen < self.votes:
+        for line in self._deaths:
+            line.boxed |= result.death_notice and line.age == 0
+            if line.reported or line.has_killer:
                 continue
-            known = set(line.teams)  # 번호 칸과 선수 이름으로 정한 팀 + 확정된 슬롯의 팀
-            if team := self.values.get(f"slot{line.slot}.team"):
-                known.add(team)
-            if len(known) == 1:
-                line.reported = True
-                out.deaths.append(Death(known.pop(), line.player))
-        for line in self._deaths:  # 줄이 사라질 때까지 팀이 하나로 모이지 않음
-            if line.age > self.death_memory and line.seen >= self.votes and not line.reported:
-                out.deaths.append(Death(None, line.player))
+            if line.age > self.death_memory:  # 줄이 사라질 때까지 확정하지 못함
+                if line.seen >= self.votes:
+                    out.deaths.append(Death(None, line.player))
+            elif line.seen >= (self.votes if line.boxed else self.death_votes_no_box):
+                known = set(line.teams)  # 번호 칸과 선수 이름으로 정한 팀 + 확정된 슬롯의 팀
+                if team := self.values.get(f"slot{line.slot}.team"):
+                    known.add(team)
+                if len(known) == 1:
+                    line.reported = True
+                    out.deaths.append(Death(known.pop(), line.player))
         self._deaths = [line for line in self._deaths if line.age <= self.death_memory]
 
-        if any(line.seen >= self.votes for line in self._deaths):
+        if any(line.seen >= self.votes and not line.has_killer for line in self._deaths):
             self._unmatched = 0
         elif result.death_notice:
             self._unmatched = self.death_memory

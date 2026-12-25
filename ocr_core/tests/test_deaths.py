@@ -13,11 +13,11 @@ def notice(config):
     return DeathNotice(config.layout["ingame"]["death_notice"], config.base_dir)
 
 
-def test_reads_only_lines_without_killer(config):
+def test_tells_killer_and_skips_team_wipe(config):
     img = synth.blank(config.layout)
     assert notice(config).lines(img) == [] and not notice(config).visible(img)
     synth.draw_kill_feed(img, config, [(7, 1, "BS_Hare"), ("RESTRICTED", 5, "DG_Curry"), ("전멸", 5, "Daegu Guardians"), (3, 7, "GNS_DINA")])
-    assert [line.slot for line in notice(config).lines(img)] == [5]
+    assert [(line.slot, line.has_killer) for line in notice(config).lines(img)] == [(1, True), (5, False), (7, True)]
 
 
 def test_reads_every_team_number(config):
@@ -37,13 +37,13 @@ def test_death_box(config):
 def test_pipeline_names_the_team(config):
     slots = [{"name": t["name_en"], "ts": 1.0, "ks": 0.0} for t in TEST_TEAMS]
     img = synth.ingame_frame(config, 1, slots, [])
-    # 둘째 줄은 "전멸" 이 가려져 처치자 없는 사망처럼 보이는 팀 전멸 안내. 이름 자리에 팀 이름이 나옴
-    synth.draw_kill_feed(img, config, [("RESTRICTED", 5, "Player"), ("HIDDEN", 3, TEST_TEAMS[2]["id"])])
+    # 셋째 줄은 처치자의 번호 칸만 안 보이는 일반 킬, 둘째 줄은 "전멸" 이 가려져 처치자 없는 사망처럼 보이는 팀 전멸 안내. 이름 자리에 팀 이름이 나옴
+    synth.draw_kill_feed(img, config, [("RESTRICTED", 5, "Player"), ("HIDDEN", 3, TEST_TEAMS[2]["id"]), (TEST_TEAMS[1]["id"] + "_Killer", 7, "Other")])
     synth.draw_death_box(img, config)
     with OcrCore(config) as core:
         r = core.process(img)
     assert r.death_notice
-    assert [(d.slot, d.team_id) for d in r.deaths] == [(5, TEST_TEAMS[4]["id"])]
+    assert [(d.slot, d.team_id, d.has_killer) for d in r.deaths] == [(5, TEST_TEAMS[4]["id"], False), (7, TEST_TEAMS[6]["id"], True)]
     assert not any("death" in key for key in r.flat())  # 상태가 아니라 사건이라 flat() 에는 넣지 않음
 
 
@@ -76,7 +76,7 @@ def test_reported_once_after_two_readings():
 def test_unreadable_name_is_not_a_second_death():
     t = ChangeTracker()
     names = ["", "DG_Curry", "DG_Curry", "", "DG_C", "DG_Cuny", "DG_Curry"]
-    assert feed(t, *[frame((5, "DG", n)) for n in names], *[frame()] * 30) == [Death("DG", "DG_Curry")]
+    assert feed(t, *[frame((5, "DG", n), box=True) for n in names], *[frame()] * 30) == [Death("DG", "DG_Curry")]
 
 
 def test_single_reading_is_ignored():
@@ -84,15 +84,25 @@ def test_single_reading_is_ignored():
 
 
 def test_reported_without_the_box():
-    """화면 분할에 상자가 가려져도 킬 로그만으로 알립니다."""
-    assert feed(ChangeTracker(), frame(CURRY), frame(CURRY), *[frame()] * 30) == [Death("DG", "DG_Curry")]
+    """화면 분할에 상자가 가려져도 킬 로그만으로 알립니다. 대신 더 여러 번 읽어야 합니다."""
+    t = ChangeTracker()
+    assert feed(t, *[frame(CURRY)] * 3) == []
+    assert feed(t, frame(CURRY), *[frame()] * 30) == [Death("DG", "DG_Curry")]
+    assert feed(ChangeTracker(), *[frame(CURRY)] * 2, *[frame()] * 30) == [Death(None, "DG_Curry")]  # 애매하면 관리자에게
+
+
+def test_kill_with_blurred_killer_is_not_a_deduction():
+    """라이브에서 처치자의 번호 칸이 뭉개진 프레임이 있어도, 한 번이라도 보였으면 일반 킬입니다."""
+    kill = (5, "DG", "DG_Curry", True)
+    assert feed(ChangeTracker(), frame(CURRY), *[frame(kill)] * 5, *[frame(CURRY)] * 5, *[frame()] * 30) == []
+    assert feed(ChangeTracker(), frame(CURRY), frame(kill), frame((5, "DG", "DG_Peng"), box=True), frame((5, "DG", "DG_Peng"))) == [Death("DG", "DG_Peng")]
 
 
 def test_each_player_and_each_death_counts():
     t = ChangeTracker()
     other = (5, "DG", "DG_Peng")
-    assert feed(t, frame(CURRY, other), frame(CURRY, other)) == [Death("DG", "DG_Curry"), Death("DG", "DG_Peng")]
-    assert feed(t, *[frame()] * 15, frame(CURRY), frame(CURRY)) == [Death("DG", "DG_Curry")]  # 부활한 뒤 다시 사망
+    assert feed(t, frame(CURRY, other, box=True), frame(CURRY, other)) == [Death("DG", "DG_Curry"), Death("DG", "DG_Peng")]
+    assert feed(t, *[frame()] * 15, frame(CURRY, box=True), frame(CURRY)) == [Death("DG", "DG_Curry")]  # 부활한 뒤 다시 사망
 
 
 def test_unknown_team_goes_to_admin():

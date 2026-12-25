@@ -67,15 +67,16 @@ DELETE /streams  → stop
 ## Pipeline
 
 1. **Normalize** to 1920×1080 (optional crop first, for samples only).
-2. **Classify** the screen with fixed probes (color regions, templates) from `layout.yaml`.
+2. **Classify** the screen. In-game is decided first and by text, not color, because the top bar changes per tournament (`is_ingame`): a line of letters ending in the round number at the top right, plus either a TS/KS label or a readable round number. TS/KS alone is not enough, since highlight replays show the panels too. The other screens still use fixed probes (color regions, templates) from `layout.yaml`.
 3. **In-game extraction** (provisional): round number; per slot TS/KS, team name and elimination; bottom-right cumulative leaderboard.
    - A panel is found by its grey TS/KS labels. If more than half are missing, an ad covers the bottom and all panels count as hidden (not `review`).
    - Elimination comes from TS−KS, the placement points a team is guaranteed so far: living teams share the highest value. The skull icon is not used, because it also shows for a single dead or respawning player.
    - Footage of an earlier match (shown during interviews) looks like the in-game screen. If the leaderboard does not hold this match's teams, the frame becomes `unknown`.
    - Deaths without a killer are read from the kill feed, see "Deductions" below.
 4. **Results extraction** (final): team per rank and table values.
-5. **Digit reading**: every score and the round number are compared glyph by glyph with templates of the broadcast font (`glyphs.py`, `config/templates/glyphs/`). A glyph that is covered or close to two digits is not read. TS and KS are only accepted next to their label, so a covered leading digit cannot turn 10.5 into 0.5.
-   Number kinds without `glyphs` in `layout.yaml`, and rounds 8–9 (no template yet), fall back to tesseract: tight crop → 4× upscale → Otsu → tesseract psm 7. tesseract runs in-process through the libtesseract C API (`tessapi.py`, ctypes): each worker thread (`ocr.workers`, 4) creates one engine on first use and keeps it until `OcrCore.close()`, i.e. until the stream ends. `tesseract.backend: cli` switches back to one process per call. If format validation fails (e.g. decimal required, 0.5 steps), retry with 4 variants including psm 13 and take a majority vote. Identical crops are served from a byte cache. Low-confidence or unreadable fields go to `review`.
+   - The round number is the last letter of that line, found by its contrast with the bar, so it works for light text on dark and dark text on light.
+5. **Digit reading**: every score and the round number are compared glyph by glyph with templates of the broadcast font (`glyphs.py`, `config/templates/glyphs/`). A glyph that is covered or close to two digits is not read. TS and KS are only accepted next to their label, so a covered leading digit cannot turn 10.5 into 0.5. The grey labels blur much more than the white digits on a live stream, so they have their own lower threshold (`label_min_score`); the digit threshold is unchanged.
+   Number kinds without `glyphs` in `layout.yaml`, rounds 8–9 (no template yet) and round numbers in another font fall back to tesseract: tight crop → 4× upscale → Otsu → tesseract psm 7. tesseract runs in-process through the libtesseract C API (`tessapi.py`, ctypes): each worker thread (`ocr.workers`, 4) creates one engine on first use and keeps it until `OcrCore.close()`, i.e. until the stream ends. `tesseract.backend: cli` switches back to one process per call. If format validation fails (e.g. decimal required, 0.5 steps), retry with 4 variants including psm 13 and take a majority vote. Identical crops are served from a byte cache. Low-confidence or unreadable fields go to `review`.
 6. **Team matching**: Korean name, truncated English name and code all resolve to one id from the backend's team list. Each team appears once per screen, so clear rows are settled first and the rest are matched against the teams left (DIN is DJN if GIN is on another row). A tie between two teams is left empty.
 7. **Rule checks**: values go to `review` if the 8 TS−KS values do not fit the placement table, the leaderboard is not in descending order, or total − FK is not an integer.
 
@@ -100,10 +101,10 @@ A death without a killer shows in two places (`deaths.py`, coordinates under `in
 | Names the team | yes, the number is the panel slot | no |
 | Role here | detection | cross-check |
 
-- **Kill feed**: read on every in-game frame. A line counts if it has a red skull, a victim number, no killer number and white text before the skull. That leaves out normal kills, `전멸 💀 [5] Daegu Guardians` (team wiped out, red text), knockdowns (orange heart) and revives (green heart). The cause itself is never read, because it is expected to be the only part that differs.
+- **Kill feed**: read on every in-game frame. A line is a death if it has a red skull, a victim number and white text before the skull. It is a normal kill if that text has a killer number or is a player name (`GSL_Nizika`), otherwise a death without a killer. Both checks are needed: on a live stream the killer's number can blur until it is not found. That also leaves out `전멸 💀 [5] Daegu Guardians` (team wiped out, red text), knockdowns (orange heart) and revives (green heart). The cause itself is never compared, because it is expected to be the only part that differs.
 - **Box**: only the title is compared, since the cause below it changes. It cannot be the trigger: at 27:00 of the All-Star recording a split screen covered it, and only the kill feed showed the death afterwards.
 - **Team**: the slot of the victim number. If the player name starts with another team's code (`DG_Curry`), or the slot is confirmed as another team, the team stays empty.
-- **`ChangeTracker`** reports a death after 2 readings and only once while the line stays up. A death goes out with team `None` for an admin if the team never became clear, or if the box appeared but no line was found within 10 frames.
+- **`ChangeTracker`** reports a death after 2 readings if the box is also up, after 4 (`death_votes_no_box`) if not, and only once while the line stays up. One reading with a killer makes the whole line a normal kill. A death goes out with team `None` for an admin if the team never became clear, or if the box appeared but no line was found within 10 frames.
 - Deaths are events, not state, so they are in `FrameResult.deaths` and `FrameChanges.deaths`, not in `flat()`.
 
 | File | Role |
@@ -138,19 +139,19 @@ A death without a killer shows in two places (`deaths.py`, coordinates under `in
 
 ## Accuracy
 
-Measured on the full KEL Championship finals recording (22,326 frames at 1 fps, 8,866 of them in-game). Ground truth is 96 randomly chosen frames plus the 7 results screens, labeled by hand.
+Measured on the full KEL Championship finals recording (22,326 frames at 1 fps, 8,881 of them in-game). Ground truth is 96 randomly chosen frames plus the 7 results screens, labeled by hand.
 
 | | tesseract (before) | Glyph templates (now) |
 | --- | --- | --- |
-| Labeled fields correct | 80.4% | 99.7% |
+| Labeled fields correct | 80.4% | 99.8% |
 | Labeled fields wrong and not in `review` | 75 | 0 |
-| In-game frames recognized | 7,485 | 8,866 |
-| Mean time per in-game frame (8 processes in parallel) | 186 ms | 89 ms (80 ms before death detection) |
+| In-game frames recognized | 7,485 | 8,881 |
+| Mean time per in-game frame (8 processes in parallel) | 186 ms | 98 ms (89 ms before in-game was decided by text) |
 
 - The templates were built from every other labeled in-game frame. On the 31 in-game frames that were not used, accuracy went from 81.3% to 99.5%, and wrong fields from 31 to 0.
-- After confirming, all 2,926 labeled in-game fields were correct within 2 s; 2 of them had already changed on screen by then. The whole recording gave 3 review requests and no rule violation.
+- After confirming, all 2,926 labeled in-game fields were correct within 2 s; 2 of them had already changed on screen by then. The whole recording gave 2 review requests and no rule violation.
 - Deductions: exactly 2 were reported, both correct (round 3 DG at 2:54:03, round 7 DTS at 5:38:17), 1 s after they appeared. A highlight replay of one was ignored. The last in-game TS minus these deductions equals the increase on the results screen for all 56 team-rounds.
-- The kill-feed reader alone also found both `금지구역` deaths in the All-Star recording. Across both recordings its only false lines lasted a single frame, which the 2-reading rule drops. Templates come from rounds 1–3 only, but the thresholds were set while looking at all 4 deaths.
+- The same rules also report exactly the 2 `금지구역` deaths in the All-Star recording (0:27:02, 3:29:47), out of 2,875 death lines read. Templates come from rounds 1–3 only, but the thresholds were set while looking at all 4 deaths.
 - Results screens: 354 frames, no wrong value; 31 fields unread, all in 2 frames where a transition graphic covers the table.
 - All-Star recording (other overlay, same TS/KS font), every 5th frame: 97.8% of TS/KS fields read. 1,255 of the 1,256 fully read frames fit the placement table; in the other one the broadcast itself showed a wrong value for one frame.
 
@@ -190,7 +191,8 @@ Benchmark on the 40 known numbers:
 - Accuracy was measured on one broadcast, and the thresholds were tuned while looking at all of it. Other tournaments with this overlay still have to be checked.
 - Only `금지구역` deaths were seen. Wild animal deaths are expected to look the same apart from that word, but neither recording has one.
 - Rounds 8 and 9 have no digit template and are read by tesseract.
-- The All-Star overlay is not supported: its top bar and leaderboard differ, so its frames are not classified as in-game.
+- The All-Star match is not supported: teams play in pairs and the leaderboard differs, so its frames become `unknown` as another match.
+- The waiting, camera and results screens are still recognized by color, so another tournament's versions are not recognized yet.
 - First live run, 2026-10-11, KEL Circuit 4 round 3 (`samples/live_logs/`, team list in the same folder). Teams matched almost every frame (two 1-frame swaps to ROX). Not checked against ground truth. The problems below were seen before the glyph templates and confirming were added; no live run since then:
   - TS/KS often go to `review` (about a third of frames have one); on one run all 16 were in `review` on the first in-game frame.
   - TS always read equal to KS. This is correct while no team is eliminated.
@@ -210,7 +212,7 @@ The cross-component rules (doubtful values go to `review`, provisional vs final 
 
 ## Testing
 
-- Run `pytest` after every change; everything must pass (65 tests today).
+- Run `pytest` after every change; everything must pass (69 tests today).
 - For changes to reading or confirming, also rescan the finals recording and compare with "Accuracy". 틀림 (wrong) must stay 0.
 - `tests/test_samples.py` is a regression test on real broadcast frames from `samples/labels.yaml`. If it fails, accuracy dropped: do not edit expected values to make it pass. Change a label only with evidence the label itself is wrong.
 - When handling a new screen or tournament, add frames to `samples/` and their ground truth to `labels.yaml` (format in `labels.example.yaml`). Prefer real 1920×1080 stream frames over phone screenshots.

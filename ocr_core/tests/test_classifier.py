@@ -4,7 +4,7 @@ import synth
 from ocr_core.classifier import ScreenClassifier
 
 
-@pytest.mark.parametrize("screen", ["waiting", "camera", "ingame", "results"])
+@pytest.mark.parametrize("screen", ["waiting", "camera", "results"])
 def test_classifies_painted_screen(config, screen):
     img = synth.blank(config.layout)
     synth.paint_probes(img, config.layout, screen)

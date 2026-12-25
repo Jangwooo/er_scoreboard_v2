@@ -24,7 +24,7 @@ from ocr_core.config import Config  # noqa: E402
 from ocr_core.deaths import find_skulls, ink_mask  # noqa: E402
 from ocr_core.frame import crop_box, load_image, to_gray  # noqa: E402
 from ocr_core.glyphs import FILE_NAMES  # noqa: E402
-from ocr_core.ingame import locate_panels  # noqa: E402
+from ocr_core.ingame import isolate_round_digit, locate_panels  # noqa: E402
 from ocr_core.layout import row_box, slot_field_box  # noqa: E402
 
 Samples = dict[str, list[np.ndarray]]
@@ -143,8 +143,10 @@ def main() -> None:
     for t in sorted(spec["ingame"])[::2]:
         want, skip = truth[t], hidden[t]
         frame = load_image(a.frames / f"{t:05d}.jpg")
-        gray = to_gray(crop_box(frame, ig["round_digit_box"]))
-        collect(rnds, gray, runs(gray, fonts["round"]["ink_min"]), [str(want["round"])])
+        if box := isolate_round_digit(frame, ig["round_digit"]):
+            x, y, w, _ = box
+            gray = to_gray(crop_box(frame, [x - 4, y - 7, w + 8, 28]))
+            collect(rnds, gray, runs(gray, fonts["round"]["ink_min"]), [str(want["round"])])
         ink = fonts["tsks"]["ink_min"]
         for i, y in enumerate(locate_panels(frame, ig["slots"])):
             keys = [f"slot{i + 1}.ts", f"slot{i + 1}.ks"]

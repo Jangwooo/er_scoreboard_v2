@@ -26,11 +26,12 @@ class SlotReading:
 
 @dataclass(frozen=True)
 class DeathReading:
-    """킬 로그에서 읽은, 처치자 없는 사망 한 줄."""
+    """킬 로그에서 읽은 사망 한 줄."""
 
     slot: int
     team_id: str | None  # 이 프레임에서 팀을 알 수 없으면 None
     player: str  # OCR 원문
+    has_killer: bool = False  # 일반 킬. False 면 처치자 없는 사망(감점)
 
 
 @dataclass
@@ -58,7 +59,7 @@ class FrameResult:
     leaderboard: list[LeaderboardRow] = field(default_factory=list)
     results: list[ResultsRow] = field(default_factory=list)
     death_notice: bool = False  # "플레이어 사망" 상자가 보임
-    deaths: list[DeathReading] = field(default_factory=list)  # 킬 로그에 보이는 처치자 없는 사망
+    deaths: list[DeathReading] = field(default_factory=list)  # 킬 로그에 보이는 사망. 일반 킬도 포함
     review: list[str] = field(default_factory=list)  # 관리자 확인이 필요한 필드 키
     warnings: list[str] = field(default_factory=list)
     elapsed_ms: float = 0.0

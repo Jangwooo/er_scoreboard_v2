@@ -9,7 +9,9 @@
 - 알림 상자: 화면 왼쪽 가운데에 "플레이어 사망 / 원인: 금지구역" 이 약 3초 나옵니다. 일반 킬에는 나오지 않습니다.
   위치가 고정이고 원인이 달라도 제목은 같으므로 제목만 견본과 비교합니다. 상자에는 팀이 나오지 않습니다.
 
-상자는 화면 분할에 가려져 놓칠 수 있어서 킬 로그를 항상 읽고, 상자는 킬 로그에서 팀을 놓쳤는지 확인하는 데 씁니다.
+상자는 화면 분할에 가려져 놓칠 수 있어서 킬 로그를 항상 읽고, 상자는 킬 로그가 맞는지 확인하는 데 씁니다.
+라이브 화질에서는 처치자의 번호 칸이 뭉개져 안 보이기도 하므로, 일반 킬 줄도 함께 돌려주어
+뒤에서(pipeline, changes) 처치자 이름과 다른 프레임의 결과로 걸러 냅니다.
 팀은 번호 칸으로 슬롯을 찾아 정합니다. 점수를 얼마나 뺄지는 백엔드가 정합니다.
 """
 
@@ -28,6 +30,8 @@ from .frame import crop_box, to_gray
 class FeedLine:
     slot: int  # 죽은 선수의 팀 번호 (패널 슬롯)
     name: np.ndarray  # 선수 이름 크롭
+    left: np.ndarray  # 해골 왼쪽 글자(원인 또는 처치자 이름) 크롭
+    has_killer: bool  # 처치자의 번호 칸이 보임
 
 
 def ink_mask(img: np.ndarray, ink_min: int) -> np.ndarray:
@@ -56,7 +60,7 @@ class DeathNotice:
         return float(cv2.matchTemplate(area, self.title, cv2.TM_CCOEFF_NORMED).max()) >= self.box["threshold"]
 
     def lines(self, frame: np.ndarray) -> list[FeedLine]:
-        """처치자 없는 사망 줄. 위에서 아래 순서."""
+        """선수가 죽은 줄. 위에서 아래 순서. 팀 전멸 안내는 뺍니다."""
         area = crop_box(frame, self.feed["area"])
         h = self.skull.shape[0]
         out = []
@@ -65,8 +69,10 @@ class DeathNotice:
             tag_x = x + self.feed["skull_to_tag"]
             slot = self._tag(row[:, max(0, tag_x - 3):tag_x + h + 3], self.feed["tag_threshold"])
             killer = self._tag(row[:, :max(0, x - 2)], self.feed["killer_threshold"])
-            if slot and not killer and self._has_cause(area[y:y + h, :max(0, x - 2)]):
-                out.append(FeedLine(slot, area[max(0, y - 1):y + h + 1, tag_x + h + 2:]))
+            if slot and self._has_cause(area[y:y + h, :max(0, x - 2)]):
+                text = area[max(0, y - 1):y + h + 1]
+                left = text[:, max(0, x - 2 - self.feed["left_width"]):max(0, x - 2)]
+                out.append(FeedLine(slot, text[:, tag_x + h + 2:], left, killer is not None))
         return out
 
     def _tag(self, img: np.ndarray, threshold: float) -> int | None:

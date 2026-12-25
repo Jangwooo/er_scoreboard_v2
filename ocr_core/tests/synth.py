@@ -118,19 +118,34 @@ def fmt(v: float) -> str:
     return f"{v:.1f}" if v else "0"  # 방송처럼 0 만 소수점 없이
 
 
+def draw_round(img, config: Config, round_no: int, bar=(0, 0, 0), ink=TEXT) -> None:
+    """우상단 바의 "ROUND n". 색을 바꿔 대회마다 다른 디자인을 흉내 냅니다. 숫자는 KEL 견본의 모양을 씁니다."""
+    x, y, w, h = config.layout["ingame"]["round_digit"]["box"]
+    fill(img, [x, y + 6, w, h - 12], bar)
+    glyph = next(g.image for g in config.glyph_font("round").glyphs if g.text == str(round_no))
+    gh, gw = glyph.shape
+    top, left = y + (h - gh) // 2, x + 80
+    for i in range(5):  # "ROUND" 자리의 글자 5개
+        fill(img, [left - 14 * (5 - i), top + 1, 9, gh - 2], ink)
+    alpha = cv2.normalize(glyph.astype(np.float32), None, 0, 1, cv2.NORM_MINMAX)[..., None]
+    area = img[top:top + gh, left:left + gw]
+    area[:] = (np.array(bar) * (1 - alpha) + np.array(ink) * alpha).astype(np.uint8)
+
+
 def ingame_frame(
     config: Config,
     round_no: int,
     slots: list[dict],
     leaderboard: list[tuple[str, float]],
     raised: set[int] = frozenset(),
+    bar=(0, 0, 0),
+    ink=TEXT,
 ):
     """slots[i] = {"name", "ts", "ks"}; raised = 위로 올라온(관전 중) 슬롯 인덱스."""
     layout, kinds = config.layout, config.number_kinds()
     img = blank(layout)
-    paint_probes(img, layout, "ingame")
     ig = layout["ingame"]
-    draw_glyphs(img, ig["round_digit_box"], config.glyph_font("round"), [str(round_no)])
+    draw_round(img, config, round_no, bar, ink)
     sc = ig["slots"]
     normal_y, raised_y = sc["y_candidates"][0], sc["y_candidates"][1]
     for i, s in enumerate(slots):

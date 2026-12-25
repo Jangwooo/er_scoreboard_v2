@@ -9,6 +9,7 @@ import re
 from concurrent.futures import Executor
 from functools import partial
 
+import cv2
 import numpy as np
 
 from .digits import Reader
@@ -96,11 +97,52 @@ def parse_round(text: str, pattern: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def isolate_round_digit(frame: np.ndarray, cfg: dict) -> tuple[int, int, int, int] | None:
+    """우상단 "ROUND n" 줄에서 맨 끝 숫자의 박스 [x, y, w, h].
+
+    바의 색, 글자색, 글꼴, 정확한 위치가 대회마다 달라서, 바탕색과 많이 다른 덩어리를 글자로 보고
+    높이가 같은 글자가 한 줄로 늘어서 있을 때 맨 오른쪽 것을 고릅니다.
+    """
+    bx, by, *_ = cfg["box"]
+    area = crop_box(frame, cfg["box"]).astype(np.int16)
+    background = np.median(area[:, -cfg["background_width"]:].reshape(-1, 3), axis=0)
+    ink = (np.abs(area - background).max(axis=2) >= cfg["ink_diff"]).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    low, high = cfg["letter_height"]
+    letters = sorted(tuple(int(v) for v in s[:4]) for s in stats[1:] if low <= s[3] <= high and s[2] <= cfg["letter_max_width"])
+    if not letters:
+        return None
+    x, y, w, h = letters[-1]
+    if sum(abs(q[1] - y) <= 2 and abs(q[3] - h) <= 2 for q in letters) < cfg["min_letters"]:
+        return None
+    return bx + x, by + y, w, h
+
+
+def is_ingame(frame: np.ndarray, ig: dict, reader: Reader, round_font: GlyphFont | None) -> bool:
+    """우상단에 "ROUND n" 이 있고, 하단 패널의 TS/KS 라벨이 보이거나 라운드 숫자가 읽히면 인게임입니다.
+
+    색은 대회마다 바뀌므로 쓰지 않습니다. TS/KS 는 게임 관전 화면의 글자라 대회가 달라도 같습니다.
+    - HIGHLIGHTS 재방송: TS/KS 는 있지만 "ROUND n" 이 없음
+    - 광고가 하단을 덮은 경기 화면: TS/KS 는 없지만 "ROUND n" 이 있음
+    """
+    if isolate_round_digit(frame, ig["round_digit"]) is None:
+        return False
+    font = reader.kinds[ig["slots"]["fields"]["tsks"]["kind"]].font
+    labels = font is not None and any(y is not None for y in locate_panels_by_label(frame, ig["slots"], font))
+    return labels or read_round(frame, ig, reader, round_font) is not None
+
+
 def read_round(frame: np.ndarray, ig: dict, reader: Reader, font: GlyphFont | None) -> int | None:
-    """라운드 숫자. 견본으로 확실히 읽히지 않을 때만 tesseract 로 "ROUND n" 을 읽습니다."""
-    if font is not None:
-        text = font.read(crop_box(frame, ig["round_digit_box"])).text
-        if text.isdigit():
+    """라운드 숫자. 아는 글꼴이면 견본으로, 아니면 숫자 하나만 떼어 tesseract 로 읽습니다."""
+    cfg = ig.get("round_digit")
+    if cfg and (box := isolate_round_digit(frame, cfg)):
+        x, y, w, h = box
+        if font is not None:
+            text = font.read(crop_box(frame, [x - 3, y - 4, w + 6, h + 8])).text
+            if text.isdigit():
+                return int(text)
+        text = reader.read_text(crop_box(frame, [x - 2, y - 2, w + 4, h + 4]), 10, "123456789", 4)
+        if len(text) == 1:
             return int(text)
     return parse_round(reader.read_text(crop_box(frame, ig["round_box"])), ig["round_pattern"])
 

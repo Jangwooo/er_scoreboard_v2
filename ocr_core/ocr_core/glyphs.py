@@ -42,7 +42,8 @@ UNREADABLE = GlyphText("", 0.0)
 class GlyphFont:
     """글꼴 하나의 견본 모음."""
 
-    def __init__(self, path: Path, ink_min: int, min_score: float, min_margin: float, invert: bool = False):
+    def __init__(self, path: Path, ink_min: int, min_score: float, min_margin: float, invert: bool = False, label_min_score: float | None = None):
+        self.label_min_score = min_score if label_min_score is None else label_min_score
         self.ink_min, self.min_score, self.min_margin, self.invert = ink_min, min_score, min_margin, invert
         self.glyphs: list[Glyph] = []
         self.labels: dict[str, np.ndarray] = {}  # 숫자 앞의 회색 라벨 (TS, KS)
@@ -153,7 +154,7 @@ class GlyphFont:
             if area.shape[1] < label.shape[1] or area.max() == area.min():
                 break
             res = cv2.matchTemplate(area, label, cv2.TM_CCOEFF_NORMED)
-            if res.max() < self.min_score:
+            if res.max() < self.label_min_score:
                 break  # 라벨이 안 보이면 그 왼쪽 값의 위치도 알 수 없음
             out[name] = self.read_runs(gray, number)
             label_x = lx0 + int(res.max(axis=0).argmax())

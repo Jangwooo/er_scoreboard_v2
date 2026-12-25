@@ -33,6 +33,7 @@ confirm:
   round_votes: 10       # 다음 라운드로 넘어가려면 연속 몇 번 같아야 하는지. 자료 영상에 속지 않도록 길게 잡음
   review_after: 10      # 몇 프레임 연속으로 읽지 못하면 관리자에게 알릴지
   death_memory: 10      # 같은 사망 줄이 이 프레임 수 안에 다시 보이면 새로 알리지 않음. 팀을 못 찾으면 이만큼 기다렸다가 알림
+  death_votes_no_box: 4 # 왼쪽 사망 상자가 함께 보이지 않으면 이만큼 읽어야 알림 (보이면 votes)
 
 # 글자 견본 비교 (ocr_core/glyphs.py). 견본은 scripts/build_glyphs.py 로 만듭니다.
 # 견본이 있는 칸은 tesseract 를 쓰지 않습니다. 가려지거나 모양이 다르면 읽지 않고 review 로 넘깁니다.
@@ -40,7 +41,8 @@ glyphs:
   min_score: 0.80       # 견본과의 상관계수가 이보다 낮으면 읽지 않음
   min_margin: 0.03      # 1등과 2등 글자의 차이가 이보다 작으면 읽지 않음
   fonts:                # ink_min: 글자로 볼 밝기 / invert: 밝은 바탕에 검은 글자
-    tsks: {dir: templates/glyphs/tsks, ink_min: 170}
+    # label_min_score: 회색 TS/KS 라벨은 라이브 화질에서 0.65~0.79 까지 뭉개짐. 가려진 라벨은 0.5 이하였음
+    tsks: {dir: templates/glyphs/tsks, ink_min: 170, label_min_score: 0.6}
     leaderboard: {dir: templates/glyphs/leaderboard, ink_min: 160}
     results: {dir: templates/glyphs/results, ink_min: 150, invert: true}
     # 8, 9 라운드 견본은 아직 없어 비슷한 숫자로 읽지 않도록 기준을 높임. 못 읽으면 tesseract 로 읽음
@@ -72,6 +74,7 @@ teams:
 # 화면 분류: 화면마다 고정 요소(probe)를 검사해 통과 비율이 가장 높은 화면을 고릅니다.
 # check: color    → 박스 안에서 HSV 범위에 드는 픽셀 비율이 min_fraction 이상
 # check: template → 박스 안에서 템플릿 매칭 점수가 threshold 이상 (경로는 이 파일 기준)
+# 인게임은 색이 아니라 글자("ROUND n" 과 TS/KS)로 먼저 판단하므로 여기에 없습니다 (ingame.is_ingame).
 classifier:
   min_score: 0.75
   screens:
@@ -83,19 +86,21 @@ classifier:
       probes:
         - {name: cyan_line, check: color, box: [300, 738, 1300, 3], hsv_low: [80, 150, 180], hsv_high: [100, 255, 255], min_fraction: 0.8}
         - {name: navy_panel, check: color, box: [300, 750, 1300, 40], hsv_low: [104, 150, 100], hsv_high: [114, 200, 160], min_fraction: 0.8}
-    ingame:             # 우상단 하늘색 "KEL CIRCUIT" 바와 그 오른쪽 검은 라운드 바
-      probes:
-        - {name: kel_bar, check: color, box: [1350, 16, 120, 22], hsv_low: [85, 150, 120], hsv_high: [100, 255, 255], min_fraction: 0.6}
-        # 라운드 번호가 나오는 검은 바. 1라운드에는 LEADERBOARD 가 없고 광고가 하단을 덮기도 해서 상단 바로만 판단
-        - {name: round_bar, check: color, box: [1880, 16, 36, 24], hsv_low: [0, 0, 0], hsv_high: [180, 255, 45], min_fraction: 0.9}
     results:            # 좌측 검은 패널, 밝은 집계표 행
       probes:
         - {name: left_panel, check: color, box: [30, 180, 380, 250], hsv_low: [0, 0, 0], hsv_high: [180, 255, 25], min_fraction: 0.95}
         - {name: table_row, check: color, box: [700, 180, 180, 20], hsv_low: [0, 0, 220], hsv_high: [180, 40, 255], min_fraction: 0.8}
 
 ingame:
-  round_box: [1590, 12, 325, 34]   # "LOWER MATCH | ROUND 6"
-  round_digit_box: [1856, 14, 18, 28]   # 라운드 숫자 한 자리
+  round_box: [1640, 8, 280, 42]    # "LOWER MATCH | ROUND 6". 숫자를 떼어 내지 못했을 때 통째로 읽음
+  # "ROUND 6" 의 숫자 찾기. 바의 색과 글꼴이 대회마다 달라 색을 정해 두지 않고 바탕과의 차이로 찾음
+  round_digit:
+    box: [1780, 8, 140, 42]
+    background_width: 10  # 박스 오른쪽 끝의 이 폭을 바탕색으로 봄
+    ink_diff: 90          # 바탕색과 이만큼 다르면 글자
+    letter_height: [11, 24]
+    letter_max_width: 22
+    min_letters: 5        # 같은 높이의 글자가 이만큼 늘어서 있어야 "ROUND n" 으로 봄 (붙은 글자를 감안)
   round_pattern: 'ROUND\s*(\d+)'   # LOWER GROUP / MATCH / FINALS 표기는 무시하고 숫자만 씀
   # 순위 점수. TS - KS 는 지금 보장된 순위 점수라서 8팀 값이 이 표와 맞아야 합니다 (맞지 않으면 review)
   placement_points: [10, 7, 5, 4, 3, 2, 1, 0]
@@ -139,6 +144,7 @@ ingame:
       killer_threshold: 0.42  # 처치자의 번호 칸. 처치자 없는 줄은 0.37 이하, 일반 킬은 대부분 0.57 이상이었음
       color_tolerance: 45
       cause_width: 50   # 해골 왼쪽에서 원인 글자를 찾는 폭
+      left_width: 190   # 해골 왼쪽에서 처치자 이름을 읽는 폭
       cause_ink_min: 165
       cause_fill: 0.04
 

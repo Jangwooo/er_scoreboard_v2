@@ -12,7 +12,7 @@ from .config import Config
 from .deaths import DeathNotice
 from .digits import OcrFn, Reader, make_tesseract
 from .frame import Box, normalize
-from .ingame import placement_consistent, read_ingame
+from .ingame import is_ingame, placement_consistent, read_ingame
 from .models import DeathReading, FrameResult
 from .results import read_results
 from .teams import TeamMatcher
@@ -63,12 +63,15 @@ class OcrCore:
     def process(self, img: np.ndarray, crop: Box | None = None) -> FrameResult:
         started = time.perf_counter()
         frame = normalize(img, self.config.frame_size, crop)
-        screen, scores = self.classifier.classify(frame)
+        layout = self.config.layout
+        if is_ingame(frame, layout["ingame"], self.reader, self.round_font):
+            screen, scores = "ingame", {"ingame": 1.0}
+        else:
+            screen, scores = self.classifier.classify(frame)
         result = FrameResult(screen=screen, screen_scores=scores, warnings=[*self.init_warnings, *self.classifier.warnings])
         if not self.config.calibrated:
             result.warnings.append("layout.yaml 좌표가 아직 보정되지 않았습니다 (calibrated: false)")
 
-        layout = self.config.layout
         if screen == "ingame":
             result.round, result.slots, result.leaderboard = read_ingame(
                 frame, layout["ingame"], self.reader, self.matcher, self.round_font, self.pool
@@ -95,8 +98,14 @@ class OcrCore:
             team, (prefix, score) = teams.get(line.slot), self.matcher.match(player.partition("_")[0])
             if score == 1.0:
                 team = prefix if team in (None, prefix) else None
-            out.append(DeathReading(line.slot, team, player))
+            out.append(DeathReading(line.slot, team, player, line.has_killer or self._is_player(line.left)))
         return out
+
+    def _is_player(self, img: np.ndarray) -> bool:
+        """해골 왼쪽 글자가 선수 이름(GSL_Nizika)인지. 원인 문구에는 팀 코드와 밑줄이 없습니다."""
+        words = self.reader.read_text(img).split()
+        prefix, underscore, _ = words[-1].partition("_") if words else ("", "", "")
+        return bool(underscore) and self.matcher.match(prefix)[0] is not None
 
     def _drop_other_match(self, result: FrameResult) -> None:
         """인게임처럼 보여도 이번 경기가 아니면 unknown 으로 바꿉니다. 인터뷰 중에 지난 대회 장면이 나오기도 합니다.
