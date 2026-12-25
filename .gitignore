@@ -218,3 +218,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- er_scoreboard_v2 ---
+# Broadcast recordings are several GB each; keep them local only
+sample_eng.mp4
+sample_kor.mp4
+/ocr_core/samples/videos/
+*.mp4
+*.mkv
+*.webm
+
+# Frontend (Next.js)
+node_modules/
+.next/
+# The Python template above ignores every lib/ folder; frontend source uses lib/ too
+!/frontend/**/lib/
