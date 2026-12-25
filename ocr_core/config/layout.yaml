@@ -40,11 +40,17 @@ confirm:
 glyphs:
   min_score: 0.80       # 견본과의 상관계수가 이보다 낮으면 읽지 않음
   min_margin: 0.03      # 1등과 2등 글자의 차이가 이보다 작으면 읽지 않음
-  fonts:                # ink_min: 글자로 볼 밝기 / invert: 밝은 바탕에 검은 글자
+  # ink_min: 글자로 볼 밝기 / invert: 밝은 바탕에 검은 글자 / stretch: 칸마다 가장 밝은 점을 255 로 맞춘 뒤 봄
+  # always_decimal: 정수도 20.0 으로 쓰는 글꼴. 소수점이 안 보이면 읽지 않음
+  fonts:
     # label_min_score: 회색 TS/KS 라벨은 라이브 화질에서 0.65~0.79 까지 뭉개짐. 가려진 라벨은 0.5 이하였음
     tsks: {dir: templates/glyphs/tsks, ink_min: 170, label_min_score: 0.6}
     leaderboard: {dir: templates/glyphs/leaderboard, ink_min: 160}
     results: {dir: templates/glyphs/results, ink_min: 150, invert: true}
+    # 슈퍼 마스터즈 시즌13. 7, 8, 9 를 비롯해 표본이 적은 숫자가 있어 비슷한 숫자로 읽지 않도록 기준을 높임
+    s13_kills: {dir: templates/glyphs/s13_kills, ink_min: 170, invert: true, stretch: true, always_decimal: true, min_score: 0.92}
+    s13_total: {dir: templates/glyphs/s13_total, ink_min: 170, invert: true, stretch: true, always_decimal: true, min_score: 0.92}
+    s13_board: {dir: templates/glyphs/s13_board, ink_min: 170, stretch: true, always_decimal: true, min_score: 0.92}
     # 8, 9 라운드 견본은 아직 없어 비슷한 숫자로 읽지 않도록 기준을 높임. 못 읽으면 tesseract 로 읽음
     round: {dir: templates/glyphs/round, ink_min: 150, min_score: 0.93}
 
@@ -58,11 +64,11 @@ number_kinds:
   table:                # 집계표. 소수점이 항상 있음. 점수는 0.5 단위
     pattern: '\d{1,3}\.[05]'
     max: 300
-    glyphs: results
+    glyphs: [results, s13_kills, s13_total]  # 여러 개면 표마다 가장 많이 읽히는 견본 하나를 씀
   score:                # 정수 또는 .5 (인게임 리더보드 누적 점수)
-    pattern: '\d{1,3}(\.5)?'
+    pattern: '\d{1,3}(\.[05])?'  # KEL 은 48, 48.5 / 슈퍼 마스터즈는 20.0
     max: 500
-    glyphs: leaderboard
+    glyphs: [leaderboard, s13_board]
 
 teams:
   min_score: 0.6        # 팀 이름 퍼지 매칭 최소 유사도
@@ -74,7 +80,7 @@ teams:
 # 화면 분류: 화면마다 고정 요소(probe)를 검사해 통과 비율이 가장 높은 화면을 고릅니다.
 # check: color    → 박스 안에서 HSV 범위에 드는 픽셀 비율이 min_fraction 이상
 # check: template → 박스 안에서 템플릿 매칭 점수가 threshold 이상 (경로는 이 파일 기준)
-# 인게임은 색이 아니라 글자("ROUND n" 과 TS/KS)로 먼저 판단하므로 여기에 없습니다 (ingame.is_ingame).
+# 인게임("ROUND n" 과 TS/KS)과 집계 화면(LEADERBOARD 와 8줄의 표)은 글자로 먼저 판단하므로 여기에 없습니다.
 classifier:
   min_score: 0.75
   screens:
@@ -86,10 +92,16 @@ classifier:
       probes:
         - {name: cyan_line, check: color, box: [300, 738, 1300, 3], hsv_low: [80, 150, 180], hsv_high: [100, 255, 255], min_fraction: 0.8}
         - {name: navy_panel, check: color, box: [300, 750, 1300, 40], hsv_low: [104, 150, 100], hsv_high: [114, 200, 160], min_fraction: 0.8}
-    results:            # 좌측 검은 패널, 밝은 집계표 행
-      probes:
-        - {name: left_panel, check: color, box: [30, 180, 380, 250], hsv_low: [0, 0, 0], hsv_high: [180, 255, 25], min_fraction: 0.95}
-        - {name: table_row, check: color, box: [700, 180, 180, 20], hsv_low: [0, 0, 220], hsv_high: [180, 40, 255], min_fraction: 0.8}
+
+# 순위표 찾기 (ocr_core/board.py). LEADERBOARD 글자를 찾고 그 표의 줄과 칸은 글자 위치로 알아냅니다.
+# 대회마다 달라지는 좌표, 색, 글꼴은 적지 않습니다. area 는 찾아볼 범위입니다.
+board:
+  same_title: 0.7       # 인게임 점수판의 제목이 이만큼 그대로면 표 위치를 다시 찾지 않음
+  relocate_after: 3     # 못 읽은 칸이 이만큼 이어지면 표 위치를 다시 찾음
+  same_names: 0.95      # 팀 이름이 평균 이만큼 비슷하게 읽힌 위치만 기억해 둠
+  ingame: {area: [1430, 825, 235, 255], scale: 2, kind: score, min_title_height: 0, min_numbers: 1}
+  # 집계 화면. 제목만 먼저 작게 줄여 확인하고, 있을 때만 전체를 봄. 제목이 작으면 인게임 점수판
+  results: {title_area: [0, 0, 800, 720], title_scale: 0.5, area: [0, 0, 1400, 1080], scale: 1, kind: table, min_title_height: 40, min_numbers: 2}
 
 ingame:
   round_box: [1640, 8, 280, 42]    # "LOWER MATCH | ROUND 6". 숫자를 떼어 내지 못했을 때 통째로 읽음
@@ -119,15 +131,6 @@ ingame:
       # 흰 값(밝기 >= value_min)과 회색 라벨을 밝기로 나눠 오른쪽 두 덩어리를 TS, KS로 읽습니다.
       tsks: {box: [35, -19, 137, 16], kind: tsks, value_min: 170, merge_gap: 5, label_gap: 9}
       name: {box: [35, 7, 140, 19]}
-  leaderboard:          # 직전 라운드까지의 누적 점수. 라운드 종료 때만 갱신됨
-    rows: 8
-    origin: [1440, 868]
-    row_height: 25
-    code_box: [36, 2, 60, 21]
-    score_box: [162, 2, 46, 21]
-    title: {box: [36, -26, 145, 22], hsv_low: [0, 0, 150], hsv_high: [180, 60, 255], fraction: [0.2, 0.5]}  # LEADERBOARD 글자. 없으면(1라운드 로고, 광고) 읽지 않음
-    score_kind: score
-
   # 처치자 없는 사망(금지구역, 야생 동물 등) = 감점 알림 (ocr_core/deaths.py). 견본은 scripts/build_glyphs.py 로 만듭니다.
   death_notice:
     templates: templates/death
@@ -147,12 +150,3 @@ ingame:
       left_width: 190   # 해골 왼쪽에서 처치자 이름을 읽는 폭
       cause_ink_min: 165
       cause_fill: 0.04
-
-results:                # 라운드 종료 집계 화면. 확정값
-  rows: 8
-  origin: [500, 175]
-  row_height: 101
-  name_box: [190, 28, 110, 46]
-  columns:
-    - {name: total_fk, box: [395, 28, 105, 46], kind: table}
-    - {name: total_points, box: [515, 28, 110, 46], kind: table}

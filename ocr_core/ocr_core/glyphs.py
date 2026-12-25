@@ -39,10 +39,17 @@ class GlyphText:
 UNREADABLE = GlyphText("", 0.0)
 
 
+def stretch(gray: np.ndarray) -> np.ndarray:
+    """가장 밝은 점을 255 로 맞춤. 1위 줄처럼 색이 달라 어두운 칸도 같은 ink_min 으로 글자를 찾기 위해 씁니다."""
+    return cv2.convertScaleAbs(gray, alpha=255 / max(1, int(gray.max()))) if gray.size else gray
+
+
 class GlyphFont:
     """글꼴 하나의 견본 모음."""
 
-    def __init__(self, path: Path, ink_min: int, min_score: float, min_margin: float, invert: bool = False, label_min_score: float | None = None):
+    def __init__(self, path: Path, ink_min: int, min_score: float, min_margin: float, invert: bool = False, label_min_score: float | None = None,
+                 stretch: bool = False, always_decimal: bool = False):
+        self.stretch, self.always_decimal = stretch, always_decimal
         self.label_min_score = min_score if label_min_score is None else label_min_score
         self.ink_min, self.min_score, self.min_margin, self.invert = ink_min, min_score, min_margin, invert
         self.glyphs: list[Glyph] = []
@@ -61,7 +68,8 @@ class GlyphFont:
 
     def prepare(self, img: np.ndarray) -> np.ndarray:
         gray = to_gray(img)
-        return cv2.bitwise_not(gray) if self.invert else gray
+        gray = cv2.bitwise_not(gray) if self.invert else gray
+        return stretch(gray) if self.stretch else gray
 
     def runs(self, gray: np.ndarray, ink_min: int | None = None) -> list[Run]:
         """글자가 있는 열 구간. 글자 사이에는 어두운 열이 1px 이상 있습니다."""
@@ -124,7 +132,10 @@ class GlyphFont:
     def read(self, img: np.ndarray) -> GlyphText:
         """칸 전체. 밝은 덩어리가 하나라도 숫자가 아니면 읽지 않습니다."""
         gray = self.prepare(img)
-        return self.read_runs(gray, self.runs(gray)) if gray.size else UNREADABLE
+        text = self.read_runs(gray, self.runs(gray)) if gray.size else UNREADABLE
+        if self.always_decimal and "." not in text.text:  # 20.0 으로 쓰는 글꼴에서 흐린 소수점을 놓치면 200 이 됨
+            return UNREADABLE
+        return text
 
     def label_score(self, img: np.ndarray, name: str) -> float:
         """라벨이 이 줄에 보이는 정도. 패널의 세로 위치를 찾을 때 씁니다."""

@@ -14,10 +14,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ocr_core import ingame, results  # noqa: E402
+from ocr_core import ingame  # noqa: E402
+from ocr_core.board import RESULT_COLUMNS, ROWS, BoardReader  # noqa: E402
 from ocr_core.config import Config  # noqa: E402
 from ocr_core.digits import BENCHMARK_VARIANTS, Reader, make_tesseract  # noqa: E402
-from ocr_core.frame import load_image, normalize  # noqa: E402
+from ocr_core.frame import crop_box, load_image, normalize  # noqa: E402
 from ocr_core.labels import load_labels  # noqa: E402
 
 
@@ -34,13 +35,16 @@ def main() -> int:
         print(warning)
     reader = Reader(ocr, cfg.number_kinds(), cache_size=0)
 
+    board = BoardReader(L["board"], reader, None, None)  # 위치만 찾는 데 씀
     cases = []  # (필드 키, 크롭, 종류, 정답)
     for frame_label in load_labels(args.labels):
         frame = normalize(load_image(frame_label.image), cfg.frame_size, frame_label.crop)
-        fields = {
-            **ingame.number_fields(frame, L["ingame"], ingame.locate_panels(frame, L["ingame"]["slots"])),
-            **results.number_fields(frame, L["results"]),
-        }
+        fields = ingame.number_fields(frame, L["ingame"], ingame.locate_panels(frame, L["ingame"]["slots"]))
+        for screen, prefix, names in (("ingame", "leaderboard", ("score",)), ("results", "results", RESULT_COLUMNS)):
+            if table := board.locate(frame, screen):
+                for name, col in zip(names, table.numbers[-len(names):]):
+                    for r in range(ROWS):
+                        fields[f"{prefix}{r + 1}.{name}"] = (crop_box(frame, table.number_box(r, col)), L["board"][screen]["kind"])
         for key, expected in frame_label.expected.items():
             if key in fields:
                 img, kind = fields[key]

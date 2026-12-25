@@ -15,7 +15,7 @@ import numpy as np
 
 from ocr_core.config import Config
 from ocr_core.glyphs import GlyphFont
-from ocr_core.layout import row_box, slot_box, slot_field_box
+from ocr_core.layout import slot_box, slot_field_box
 
 BG = (30, 30, 30)
 TEXT = (245, 245, 245)
@@ -69,7 +69,7 @@ def draw_runs(img, box, runs: list[tuple[str, tuple[int, int, int]]], align: str
     while height > 8 and _text_size(text, height)[0] > w - 6:
         height -= 1
     tw, th = _text_size(text, height)
-    cx = x + (w - tw) // 2 if align == "center" else x + w - tw - 3
+    cx = {"center": x + (w - tw) // 2, "right": x + w - tw - 3, "left": x + 3}[align]
     base = y + (h + th) // 2
     for t, color in runs:
         _put(img, t, (cx, base), height, color)
@@ -140,8 +140,9 @@ def ingame_frame(
     raised: set[int] = frozenset(),
     bar=(0, 0, 0),
     ink=TEXT,
+    board_at: tuple[int, int] = (1474, 870),
 ):
-    """slots[i] = {"name", "ts", "ks"}; raised = 위로 올라온(관전 중) 슬롯 인덱스."""
+    """slots[i] = {"name", "ts", "ks"}; raised = 위로 올라온(관전 중) 슬롯 인덱스; board_at = 누적 점수판 첫 줄의 왼쪽 위."""
     layout, kinds = config.layout, config.number_kinds()
     img = blank(layout)
     ig = layout["ingame"]
@@ -154,24 +155,30 @@ def ingame_frame(
         font = kinds[sc["fields"]["tsks"]["kind"]].font
         draw_glyphs(img, slot_field_box(sc, i, y, "tsks"), font, ["TS", fmt(s["ts"]), "KS", fmt(s["ks"])], align="right")
         draw_text(img, slot_field_box(sc, i, y, "name"), s["name"])
-    lb = ig["leaderboard"]
     if leaderboard:
-        draw_text(img, row_box(lb, 0, lb["title"]["box"]), "LEADERBOARD")
-    for r, (code, score) in enumerate(leaderboard):
-        draw_text(img, row_box(lb, r, lb["code_box"]), code)
-        draw_glyphs(img, row_box(lb, r, lb["score_box"]), kinds[lb["score_kind"]].font, [f"{score:g}"], align="right")
+        x, y = board_at
+        draw_text(img, [x, y - 28, 150, 24], "LEADERBOARD")
+        font = kinds[layout["board"]["ingame"]["kind"]].font
+        for r, (code, score) in enumerate(leaderboard):
+            draw_text(img, [x, y + 25 * r, 50, 22], code)
+            draw_glyphs(img, [x + 120, y + 25 * r, 50, 22], font, [f"{score:g}"], align="right")
     return img
 
 
-def results_frame(config: Config, rows: list[tuple[str, dict[str, float]]]):
+def results_frame(config: Config, rows: list[tuple[str, dict[str, float]]], title=((80, 460, 300, 70), (80, 530, 300, 70)), at=(690, 175), pitch=101, numbers_at=360):
+    """집계 화면. title 이 박스 두 개면 KEL 처럼 LEADER / BOARD 두 줄로 씁니다. at = 첫 줄의 왼쪽 위."""
     layout, kinds = config.layout, config.number_kinds()
     img = blank(layout)
-    paint_probes(img, layout, "results")
-    rc = layout["results"]
+    for box, text in zip(title, ("LEADER", "BOARD") if len(title) == 2 else ("LEADERBOARD",)):
+        draw_text(img, box, text)
+    x, y = at
+    font = kinds[layout["board"]["results"]["kind"]].font
     for r, (name, values) in enumerate(rows):
-        draw_text(img, row_box(rc, r, rc["name_box"]), name)
-        for col in rc["columns"]:
-            draw_glyphs(img, row_box(rc, r, col["box"]), kinds[col["kind"]].font, [f"{values[col['name']]:.1f}"])
+        top = y + r * pitch
+        fill(img, [x - 20, top + 10, numbers_at + 255, pitch - 20], (PAPER,) * 3)
+        draw_runs(img, [x, top + 30, numbers_at - 10, 34], [(name, (20, 20, 20))], align="left")  # 이름은 모두 같은 크기
+        for k, col in enumerate(("total_fk", "total_points")):
+            draw_glyphs(img, [x + numbers_at + 120 * k, top + 24, 105, 46], font, [f"{values[col]:.1f}"])
     return img
 
 

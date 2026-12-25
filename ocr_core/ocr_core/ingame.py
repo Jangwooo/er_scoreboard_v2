@@ -1,6 +1,6 @@
-"""인게임 화면 추출: 라운드 번호, 슬롯별 TS/KS·팀명·탈락 여부, 우하단 누적 리더보드.
+"""인게임 화면 추출: 라운드 번호, 슬롯별 TS/KS·팀명·탈락 여부. 우하단 누적 점수판은 board.py 가 읽습니다.
 
-인게임 값은 임시값입니다. 리더보드는 직전 라운드까지의 누적이고 라운드 종료 때만 갱신됩니다.
+인게임 값은 임시값입니다.
 """
 
 from __future__ import annotations
@@ -13,14 +13,13 @@ import cv2
 import numpy as np
 
 from .digits import Reader
-from .frame import color_fraction, crop_box, to_gray
+from .frame import crop_box, to_gray
 from .glyphs import GlyphFont
-from .layout import row_box, slot_box, slot_field_box
-from .models import LeaderboardRow, NumberReading, SlotReading
+from .layout import slot_box, slot_field_box
+from .models import NumberReading, SlotReading
 from .runner import run_all
 from .teams import TeamMatcher
 
-CODE_WHITELIST = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 _EMPTY = np.zeros((0, 0), np.uint8)
 HIDDEN = NumberReading(None, "", 0.0, None)  # 패널이 가려져 읽지 않은 값
 
@@ -77,7 +76,7 @@ def split_values(img: np.ndarray, value_min: int, merge_gap: int, count: int = 2
 
 def number_fields(frame: np.ndarray, ig: dict, panel_ys: list[int | None]) -> dict[str, tuple[np.ndarray, str]]:
     """필드 키 → (크롭, 숫자 종류). 벤치마크도 이 함수로 같은 크롭을 얻습니다."""
-    slots, lb = ig["slots"], ig["leaderboard"]
+    slots = ig["slots"]
     tsks = slots["fields"]["tsks"]
     out: dict[str, tuple[np.ndarray, str]] = {}
     for i, y in enumerate(panel_ys):
@@ -87,8 +86,6 @@ def number_fields(frame: np.ndarray, ig: dict, panel_ys: list[int | None]) -> di
         ts, ks = split_values(line, tsks["value_min"], tsks["merge_gap"])
         out[f"slot{i + 1}.ts"] = (ts, tsks["kind"])
         out[f"slot{i + 1}.ks"] = (ks, tsks["kind"])
-    for r in range(lb["rows"]):
-        out[f"leaderboard{r + 1}.score"] = (crop_box(frame, row_box(lb, r, lb["score_box"])), lb["score_kind"])
     return out
 
 
@@ -147,13 +144,6 @@ def read_round(frame: np.ndarray, ig: dict, reader: Reader, font: GlyphFont | No
     return parse_round(reader.read_text(crop_box(frame, ig["round_box"])), ig["round_pattern"])
 
 
-def leaderboard_visible(frame: np.ndarray, lb: dict) -> bool:
-    """1라운드에는 LEADERBOARD 대신 로고가 나오고, 광고가 덮을 때도 있습니다."""
-    title = lb["title"]
-    low, high = title["fraction"]
-    return low <= color_fraction(crop_box(frame, row_box(lb, 0, title["box"])), title["hsv_low"], title["hsv_high"]) <= high
-
-
 def find_eliminated(pairs: list[tuple[float | None, float | None]]) -> list[bool | None]:
     """탈락 여부를 TS - KS(지금 보장된 순위 점수)로 판정합니다.
 
@@ -188,12 +178,11 @@ def read_ingame(
     matcher: TeamMatcher,
     round_font: GlyphFont | None,
     pool: Executor,
-) -> tuple[int | None, list[SlotReading], list[LeaderboardRow]]:
-    slots, lb = ig["slots"], ig["leaderboard"]
+) -> tuple[int | None, list[SlotReading]]:
+    slots = ig["slots"]
     tsks = slots["fields"]["tsks"]
     font = reader.kinds[tsks["kind"]].font
     panel_ys = locate_panels_by_label(frame, slots, font) if font else locate_panels(frame, slots)
-    show_board = leaderboard_visible(frame, lb)
 
     tasks = {"round": partial(read_round, frame, ig, reader, round_font)}
     for i, y in enumerate(panel_ys):
@@ -205,13 +194,9 @@ def read_ingame(
                 reader.read_labeled, line, tsks["kind"], ["TS", "KS"], tsks["merge_gap"], tsks["label_gap"]
             )
         tasks[f"slot{i + 1}.name"] = partial(reader.read_text, crop_box(frame, slot_field_box(slots, i, y, "name")))
-    for key, (img, kind) in number_fields(frame, ig, panel_ys).items():
-        if (not font and key.startswith("slot")) or (show_board and key.startswith("leaderboard")):
+    if not font:
+        for key, (img, kind) in number_fields(frame, ig, panel_ys).items():
             tasks[key] = partial(reader.read_number, img, kind)
-    if show_board:
-        for r in range(lb["rows"]):
-            code_img = crop_box(frame, row_box(lb, r, lb["code_box"]))
-            tasks[f"leaderboard{r + 1}.code"] = partial(reader.read_text, code_img, 7, CODE_WHITELIST)
     out = run_all(pool, tasks)
 
     pairs: list[tuple[NumberReading, NumberReading]] = []
@@ -229,11 +214,4 @@ def read_ingame(
             slot=i + 1, panel_y=y, team_id=team, team_raw=name,
             ts=pairs[i][0], ks=pairs[i][1], eliminated=eliminated[i],
         ))
-    codes = [out[f"leaderboard{r + 1}.code"] for r in range(lb["rows"])] if show_board else []
-    rows = [
-        LeaderboardRow(rank=r, team_id=team, team_raw=code, score=out[f"leaderboard{r}.score"])
-        for r, (code, team) in enumerate(zip(codes, matcher.match_all(codes)), start=1)
-    ]
-    if sum(row.score.value is None for row in rows) > len(rows) / 2:
-        rows = []  # 광고 글자를 LEADERBOARD 제목으로 잘못 본 경우
-    return out["round"], slot_readings, rows
+    return out["round"], slot_readings

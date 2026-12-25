@@ -12,10 +12,30 @@ import ctypes
 import ctypes.util
 import os
 import threading
+from typing import NamedTuple
 
 import numpy as np
 
 _LIB_NAMES = ("libtesseract.so.5", "libtesseract.so", "libtesseract.5.dylib", "libtesseract.dylib")
+
+
+class Word(NamedTuple):
+    """tesseract 가 찾은 단어와 이미지 안의 위치."""
+
+    text: str
+    x: int
+    y: int
+    w: int
+    h: int
+
+
+def parse_tsv(tsv: str) -> list[Word]:
+    out = []
+    for line in tsv.splitlines():
+        cells = line.split("\t")
+        if len(cells) == 12 and cells[0] == "5" and cells[11].strip():  # 5 = 단어
+            out.append(Word(cells[11].strip(), *map(int, cells[6:10])))
+    return out
 
 
 def _load_lib() -> ctypes.CDLL | None:
@@ -41,6 +61,7 @@ def _declare(lib: ctypes.CDLL) -> None:
         "TessBaseAPISetVariable": ([p, c, c], i),
         "TessBaseAPISetImage": ([p, c, i, i, i, i], None),
         "TessBaseAPIGetUTF8Text": ([p], ctypes.POINTER(ctypes.c_char)),
+        "TessBaseAPIGetTsvText": ([p, i], ctypes.POINTER(ctypes.c_char)),
         "TessDeleteText": ([ctypes.POINTER(ctypes.c_char)], None),
         "TessBaseAPIClear": ([p], None),
         "TessBaseAPIEnd": ([p], None),
@@ -74,7 +95,7 @@ class _Engine:
             lib.TessBaseAPIDelete(self.handle)
             raise RuntimeError(f"tesseract 초기화 실패 (lang={lang})")
 
-    def recognize(self, img: np.ndarray, psm: int, whitelist: str | None) -> str:
+    def recognize(self, img: np.ndarray, psm: int, whitelist: str | None, tsv: bool = False) -> str:
         lib, h = self.lib, self.handle
         gray = np.ascontiguousarray(img, dtype=np.uint8)
         if gray.ndim != 2:
@@ -84,7 +105,7 @@ class _Engine:
         lib.TessBaseAPISetVariable(h, b"tessedit_char_whitelist", (whitelist or "").encode())
         rows, cols = gray.shape
         lib.TessBaseAPISetImage(h, gray.ctypes.data_as(ctypes.c_char_p), cols, rows, 1, gray.strides[0])
-        ptr = lib.TessBaseAPIGetUTF8Text(h)
+        ptr = lib.TessBaseAPIGetTsvText(h, 0) if tsv else lib.TessBaseAPIGetUTF8Text(h)
         try:
             text = ctypes.string_at(ptr).decode("utf-8", "replace") if ptr else ""
         finally:
@@ -130,6 +151,10 @@ class TesseractLib:
 
     def __call__(self, img: np.ndarray, psm: int, whitelist: str | None = None) -> str:
         return self._engine().recognize(img, psm, whitelist)
+
+    def words(self, img: np.ndarray, psm: int = 11) -> list[Word]:
+        """흩어진 글자를 모두 찾아 위치와 함께 돌려줍니다."""
+        return parse_tsv(self._engine().recognize(img, psm, None, tsv=True))
 
     def close(self) -> None:
         """엔진을 모두 해제합니다. 엔진을 쓰는 스레드가 모두 끝난 뒤에 부르세요."""

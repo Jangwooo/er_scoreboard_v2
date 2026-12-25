@@ -50,8 +50,11 @@ class Config:
         spec = {"min_score": cfg["min_score"], "min_margin": cfg["min_margin"], **cfg["fonts"][name]}
         return GlyphFont(self.path(spec.pop("dir")), **spec)
 
+    def _fonts(self, names: str | list[str] | None) -> tuple[GlyphFont, ...]:
+        return tuple(self.glyph_font(n) for n in ([names] if isinstance(names, str) else names or []))
+
     def number_kinds(self) -> dict[str, NumberKind]:
         return {
-            name: NumberKind(re.compile(spec["pattern"]), float(spec["max"]), self.glyph_font(spec.get("glyphs")))
+            name: NumberKind(re.compile(spec["pattern"]), float(spec["max"]), self._fonts(spec.get("glyphs")))
             for name, spec in self.layout["number_kinds"].items()
         }

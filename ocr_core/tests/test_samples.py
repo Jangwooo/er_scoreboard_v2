@@ -1,5 +1,7 @@
-"""실제 중계 프레임 회귀 테스트. samples/labels.yaml 이 있을 때만 돌아갑니다."""
+"""실제 중계 프레임 회귀 테스트. samples/ 의 라벨 파일마다 그 대회의 참가팀으로 읽습니다."""
 
+import json
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -9,21 +11,30 @@ from ocr_core.config import Config
 from ocr_core.frame import load_image
 from ocr_core.labels import load_labels
 from ocr_core.pipeline import OcrCore
+from ocr_core.teams import teams_from_request
 
-LABELS = Path(__file__).resolve().parent.parent / "samples" / "labels.yaml"
-FRAMES = load_labels(LABELS) if LABELS.exists() else []
+SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+FRAMES = [f for name in ("labels.yaml", "super_masters_s13/labels.yaml") if (SAMPLES / name).exists() for f in load_labels(SAMPLES / name)]
 
 
 @pytest.fixture(scope="module")
-def core():
-    with OcrCore(Config.load()) as c:
-        yield c
+def core_for():
+    cores = []
+
+    @lru_cache
+    def make(teams: Path | None) -> OcrCore:
+        cores.append(OcrCore(Config.load(), teams=teams_from_request(json.loads(teams.read_text(encoding="utf-8"))["teams"]) if teams else None))
+        return cores[-1]
+
+    yield make
+    for core in cores:
+        core.close()
 
 
 @requires_tesseract
-@pytest.mark.skipif(not FRAMES, reason="samples/labels.yaml 없음")
+@pytest.mark.skipif(not FRAMES, reason="samples/ 에 라벨 없음")
 @pytest.mark.parametrize("label", FRAMES, ids=[f.image.name for f in FRAMES])
-def test_sample_frame(core, label):
-    flat = core.process(load_image(label.image), label.crop).flat()
+def test_sample_frame(core_for, label):
+    flat = core_for(label.teams).process(load_image(label.image), label.crop).flat()
     wrong = {k: (exp, flat.get(k)) for k, exp in label.expected.items() if flat.get(k) != exp}
     assert not wrong, f"정답과 다른 필드 (정답, 읽음): {wrong}"

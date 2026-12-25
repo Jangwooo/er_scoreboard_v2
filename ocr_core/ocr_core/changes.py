@@ -46,13 +46,18 @@ class _DeathLine:
     age: int = 0  # 마지막으로 읽은 뒤 지난 프레임 수
     players: Counter = field(default_factory=Counter)  # 읽은 이름 → 횟수
     teams: set[str] = field(default_factory=set)
-    has_killer: bool = False  # 한 번이라도 처치자가 보였으면 일반 킬
+    killers: int = 0  # 처치자가 보인 횟수
     boxed: bool = False  # 이 줄이 보이는 동안 사망 상자도 나옴
     reported: bool = False
 
     @property
     def seen(self) -> int:
         return self.players.total()
+
+    @property
+    def has_killer(self) -> bool:
+        """일반 킬인지. 사망 상자가 함께 나왔으면 더 많이 읽힌 쪽, 아니면 한 번이라도 처치자가 보였을 때."""
+        return self.killers * 2 >= self.seen if self.boxed else self.killers > 0
 
     @property
     def player(self) -> str:
@@ -177,7 +182,7 @@ class ChangeTracker:
             line = self._death_line(reading)
             line.age = 0
             line.players[reading.player] += 1
-            line.has_killer |= reading.has_killer
+            line.killers += reading.has_killer
             if reading.team_id:
                 line.teams.add(reading.team_id)
         for line in self._deaths:
@@ -187,7 +192,7 @@ class ChangeTracker:
             if line.age > self.death_memory:  # 줄이 사라질 때까지 확정하지 못함
                 if line.seen >= self.votes:
                     out.deaths.append(Death(None, line.player))
-            elif line.seen >= (self.votes if line.boxed else self.death_votes_no_box):
+            elif line.seen - line.killers >= (self.votes if line.boxed else self.death_votes_no_box):
                 known = set(line.teams)  # 번호 칸과 선수 이름으로 정한 팀 + 확정된 슬롯의 팀
                 if team := self.values.get(f"slot{line.slot}.team"):
                     known.add(team)

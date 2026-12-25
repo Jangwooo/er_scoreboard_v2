@@ -21,8 +21,3 @@ def slot_box(slots: dict, i: int, panel_y: int, rel_box) -> Box:
 
 def slot_field_box(slots: dict, i: int, panel_y: int, field: str) -> Box:
     return slot_box(slots, i, panel_y, slots["fields"][field]["box"])
-
-
-def row_box(table: dict, i: int, box) -> Box:
-    ox, oy = table["origin"]
-    return offset(box, ox, oy + i * table["row_height"])

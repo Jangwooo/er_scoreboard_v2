@@ -95,6 +95,8 @@ def test_kill_with_blurred_killer_is_not_a_deduction():
     """라이브에서 처치자의 번호 칸이 뭉개진 프레임이 있어도, 한 번이라도 보였으면 일반 킬입니다."""
     kill = (5, "DG", "DG_Curry", True)
     assert feed(ChangeTracker(), frame(CURRY), *[frame(kill)] * 5, *[frame(CURRY)] * 5, *[frame()] * 30) == []
+    # 반대로 사망 상자가 함께 나왔으면 한 번 잘못 본 처치자에 속지 않음
+    assert feed(ChangeTracker(), frame(kill, box=True), frame(CURRY, box=True), frame(CURRY), *[frame()] * 30) == [Death("DG", "DG_Curry")]
     assert feed(ChangeTracker(), frame(CURRY), frame(kill), frame((5, "DG", "DG_Peng"), box=True), frame((5, "DG", "DG_Peng"))) == [Death("DG", "DG_Peng")]
 
 

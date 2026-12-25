@@ -1,0 +1,10 @@
+{"teams": [
+  {"code": "INW", "names": ["인천 웨이브", "INCHEON WAVE"]},
+  {"code": "GNS", "names": ["경남 스파클", "Gyeongnam Sparkle"]},
+  {"code": "DTS", "names": ["대전 오토암즈", "DAEJEON AutoArms"]},
+  {"code": "JNE", "names": ["전남 이스포츠", "Jeonnam Esports"]},
+  {"code": "CNJ", "names": ["충남 CNJ", "Chungnam CNJ"]},
+  {"code": "GIN", "names": ["경기 이네이트", "Gyeonggi Innate"]},
+  {"code": "GSL", "names": ["광주 슬래셔", "GJ Slasher"]},
+  {"code": "MIR", "names": ["고양 미르", "Goyang Mir"]}
+]}

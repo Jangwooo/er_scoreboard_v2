@@ -40,6 +40,7 @@ class LeaderboardRow:
     team_id: str | None
     team_raw: str
     score: NumberReading
+    team_guess: str | None = None  # 확신이 낮은 매칭도 포함. 이번 경기 화면인지 판단할 때만 씀
 
 
 @dataclass
@@ -48,6 +49,7 @@ class ResultsRow:
     team_id: str | None
     team_raw: str
     values: dict[str, NumberReading]
+    team_guess: str | None = None  # LeaderboardRow 와 같음
 
 
 @dataclass

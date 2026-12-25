@@ -3,7 +3,7 @@
     python scripts/draw_layout.py samples/ingame_01.png --out /tmp/overlay.png [--crop x,y,w,h]
 
 색: 노랑=화면 분류 probe, 하늘=슬롯 강조선 후보, 초록=슬롯 필드(선택된 위치),
-    분홍=인게임 리더보드, 주황=집계표, 흰색=라운드 박스
+    분홍=인게임 리더보드, 주황=집계표 (둘 다 LEADERBOARD 글자로 찾은 위치), 흰색=라운드 박스
 """
 
 from __future__ import annotations
@@ -16,11 +16,13 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from ocr_core.board import ROWS  # noqa: E402
 from ocr_core.cli import parse_box  # noqa: E402
 from ocr_core.config import Config  # noqa: E402
 from ocr_core.frame import load_image, normalize  # noqa: E402
 from ocr_core.ingame import locate_panels  # noqa: E402
-from ocr_core.layout import row_box, slot_box, slot_field_box  # noqa: E402
+from ocr_core.layout import slot_box, slot_field_box  # noqa: E402
+from ocr_core.pipeline import OcrCore  # noqa: E402
 
 YELLOW, CYAN, GREEN, PINK, ORANGE, WHITE = (0, 255, 255), (255, 255, 0), (0, 255, 0), (255, 0, 255), (0, 140, 255), (255, 255, 255)
 
@@ -59,17 +61,16 @@ def main() -> int:
     for i, y in enumerate(locate_panels(frame, slots)):
         for field in slots["fields"]:
             rect(canvas, slot_field_box(slots, i, y, field), GREEN, f"{i + 1}.{field}")
-    lb = ig["leaderboard"]
-    rect(canvas, row_box(lb, 0, lb["title"]["box"]), PINK, "title")
-    for r in range(lb["rows"]):
-        rect(canvas, row_box(lb, r, lb["code_box"]), PINK, f"lb{r + 1}")
-        rect(canvas, row_box(lb, r, lb["score_box"]), PINK)
-
-    rc = L["results"]
-    for r in range(rc["rows"]):
-        rect(canvas, row_box(rc, r, rc["name_box"]), ORANGE, f"res{r + 1}")
-        for col in rc["columns"]:
-            rect(canvas, row_box(rc, r, col["box"]), ORANGE, col["name"] if r == 0 else "")
+    with OcrCore(cfg) as core:  # 순위표는 좌표 설정이 없으므로 찾은 위치를 그림
+        for screen, color in (("ingame", PINK), ("results", ORANGE)):
+            board = core.board.locate(frame, screen)
+            if board is None:
+                continue
+            rect(canvas, board.title, color, f"{screen} board")
+            for r in range(ROWS):
+                rect(canvas, board.name_box(r, board.names[0]), color, f"{r + 1}")
+                for col in board.numbers:
+                    rect(canvas, board.number_box(r, col), color)
 
     cv2.imwrite(args.out, canvas)
     print(f"저장: {args.out}")

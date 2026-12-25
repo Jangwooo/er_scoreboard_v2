@@ -1,0 +1,84 @@
+# 슈퍼 마스터즈 시즌13 라이브(2026-12-25) 프레임의 정답. 값은 화면을 눈으로 읽어 적었습니다.
+# KEL 과 순위표의 위치, 글꼴, 소수 표기(20.0)가 다릅니다. 견본을 만든 것과 같은 방송이므로 정확도가 아니라 회귀 확인용입니다.
+teams: teams.json
+frames:
+  - image: ingame_r2.jpg
+    expected:
+      screen: ingame
+      round: 2
+      slot1.team: INW
+      slot1.ts: 20.0
+      slot1.ks: 16.0
+      slot1.eliminated: true
+      slot2.team: GNS
+      slot2.ts: 6.5
+      slot2.ks: 6.5
+      slot2.eliminated: true
+      slot3.team: DTS
+      slot3.ts: 14.5
+      slot3.ks: 9.5
+      slot3.eliminated: true
+      slot4.team: JNE
+      slot4.ts: 13.5
+      slot4.ks: 6.5
+      slot4.eliminated: false
+      slot5.team: CNJ
+      slot5.ts: 7.0
+      slot5.ks: 4.0
+      slot5.eliminated: true
+      slot6.team: GIN
+      slot6.ts: 14.5
+      slot6.ks: 7.5
+      slot6.eliminated: false
+      slot7.team: GSL
+      slot7.ts: 7.0
+      slot7.ks: 6.0
+      slot7.eliminated: true
+      slot8.team: MIR
+      slot8.ts: 6.0
+      slot8.ks: 4.0
+      slot8.eliminated: true
+      leaderboard1.team: DTS
+      leaderboard1.score: 20.0
+      leaderboard2.team: JNE
+      leaderboard2.score: 20.0
+      leaderboard3.team: GNS
+      leaderboard3.score: 16.5
+      leaderboard4.team: GSL
+      leaderboard4.score: 10.5
+      leaderboard5.team: MIR
+      leaderboard5.score: 6.0
+      leaderboard6.team: GIN
+      leaderboard6.score: 4.5
+      leaderboard7.team: CNJ
+      leaderboard7.score: 3.0
+      leaderboard8.team: INW
+      leaderboard8.score: 1.5
+
+  - image: results_r2.jpg
+    expected:
+      screen: results
+      results1.team: DTS
+      results1.total_fk: 24.5
+      results1.total_points: 34.5
+      results2.team: JNE
+      results2.total_fk: 17.5
+      results2.total_points: 34.5
+      results3.team: GIN
+      results3.total_fk: 13.0
+      results3.total_points: 25.0
+      results4.team: GNS
+      results4.total_fk: 16.0
+      results4.total_points: 23.0
+      results5.team: INW
+      results5.total_fk: 16.5
+      results5.total_points: 21.5
+      results6.team: GSL
+      results6.total_fk: 12.5
+      results6.total_points: 17.5
+      results7.team: MIR
+      results7.total_fk: 7.0
+      results7.total_points: 12.0
+      results8.team: CNJ
+      results8.total_fk: 7.0
+      results8.total_points: 10.0
