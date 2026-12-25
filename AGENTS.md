@@ -7,8 +7,8 @@ Guidance for coding agents working in this repository. This file is the single s
 - **Problem**: Eternal Return esports is broadcast on YouTube, but live scores are not shown per team in real time. Viewers have to work out for themselves how many points a team needs to reach the top 4 or win.
 - **Goal**: Read score changes from the stream with OCR and show standings plus advancement/win conditions in real time.
 - **Difficulty**: Medium overall. Most of the hard work is in the OCR core: one misread goes straight to every viewer, so stability matters more than anything.
-- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. It can be started over HTTP with the stream URL and the participating teams; gRPC will replace that API (draft contract in `proto/`, not implemented). tesseract runs in-process (~0.1 s per in-game frame). Scores are read with glyph templates and confirmed over several frames. On the full KEL Championship finals recording no wrong value got through (see "Accuracy" in [ocr_core/AGENTS.md](ocr_core/AGENTS.md)); not run on a live stream since. Backend and frontend have a folder and a guide, but no code.
-- **Next**: Run the new reader on a live stream, implement the gRPC server in the OCR core, and start the backend with the score engine.
+- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. It can be started over HTTP with the stream URL and the participating teams; gRPC will replace that API (draft contract in `proto/`, not implemented). tesseract runs in-process (~0.1 s per in-game frame). Scores are read with glyph templates and confirmed over several frames. Score tables are found by the word `LEADERBOARD`, not by coordinates. No wrong value got through on the full KEL Championship finals recording, and the scores read live in rounds 1 and 3 of the Super Masters on 2026-12-25 matched the results screens (see "Accuracy" in [ocr_core/AGENTS.md](ocr_core/AGENTS.md)). OCR accuracy work is finished for now. Backend and frontend have a folder and a guide, but no code.
+- **Next**: Start the backend with the score engine, and implement the gRPC server in the OCR core.
 
 ## Architecture
 
@@ -54,6 +54,8 @@ What every module has to account for:
 - **Kills are not kill points.** A kill is worth 0.5 or 1 KS depending on when and where it happens. Scores move in steps of 0.5 and are never rounded to integers.
 - **Deductions reach the screen late.** During a round the broadcast only shows a notice; TS and KS stay as they were. The results screen, and the in-game leaderboard after it, already include them. The OCR core therefore has no deduction rules and only reports which team has a deduction. The backend subtracts it right away so the provisional total is correct during the round, and **replaces its total with the results-screen total** when that appears. Never subtract the same deduction from a results-screen total again.
   Evidence from the KEL Championship finals: round 3 DG ended on TS 9.5 but its total rose by 8.5; round 7 DTS 8.0 and 7.0.
+- **A deduction can disappear again.** In the Super Masters on 2026-12-25, GIN's total after round 1 included a deduction of 1, but its total after round 2 was 1 higher than round 1 plus round 2. So take the results-screen total even if it is higher than expected, and do not keep subtracting an old deduction.
+- **Not every reported death costs a point.** With 2 teams left there is no deduction: JNE's `금지구역` death at the end of round 2 of that match was not subtracted. The OCR core reports it anyway, so the backend has to check how many teams are alive.
 - **Two match formats.** The 6-round points format sends the top 4 through and has no checkpoints. The checkpoint format runs 5–9 rounds.
 - **Checkpoints are fixed at the start of a round** from the standings so far. Points scored during the round do not grant one retroactively.
 - **Never show "advancement confirmed" or "eliminated" from a maximum round score.** Revives mean a round has no upper limit.
@@ -71,6 +73,8 @@ What every module has to account for:
 
 The live stream is 1920×1080; input details are in [ocr_core/AGENTS.md](ocr_core/AGENTS.md).
 
+The descriptions below are from the KEL overlay. Colors, fonts and the position of the tables change per tournament; the word `LEADERBOARD` with 8 rows, `ROUND n` at the top right and the TS/KS panels were the same in the Super Masters.
+
 There are 4 screen types. Only in-game and results carry scores. Waiting screens come before the match; then in-game and results alternate each round; the venue camera cuts in between at any time.
 
 | Screen | How to recognize it | Use |
@@ -78,7 +82,7 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 | Waiting | White NEXT box top-left, top bar, team list on the right | Classify only. The team list can be used to validate teams |
 | Venue camera | No HUD, logo and sponsor banner at the bottom | Ignore; keep last confirmed values |
 | In-game | Top-right bar "KEL CIRCUIT n \| LOWER MATCH \| ROUND m", LEADERBOARD bottom-right | Read. **Provisional** values |
-| Results | Large LEADERBOARD on the left, placement point table (10/7/5/4/3/2/1/0) | Read. **Final** values |
+| Results | Large LEADERBOARD title and a table of 8 rows (KEL: title on the left; Super Masters: above the table), placement point table (10/7/5/4/3/2/1/0) | Read. **Final** values. Also shown for the other group of the same broadcast, which is ignored |
 
 ### What we know about the in-game screen
 
@@ -91,9 +95,9 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 - Round 1 has no LEADERBOARD (a logo is shown instead), and an ad covers the bottom of the screen for about 15 s at the start of a round.
 - The bottom-right LEADERBOARD (93, 75, 66, …) is the cumulative total through the previous round and only updates when a round ends (confirmed).
 - The team panel slots (01–08, left to right) are fixed and not sorted by score. Only the spectated team's panel moves up (by 30 px), and its TS/KS line moves with it, so the vertical position is searched per slot.
-- Team names appear in three forms: Korean full name (waiting), English panel name, sometimes truncated ("Gyeongbuk Ascen..."), and a 3-letter code (leaderboard). An alias table maps them to one id.
+- Team names appear in three forms: Korean full name (waiting), English panel name, sometimes truncated ("Gyeongbuk Ascen..."), and a 3-letter code (KEL leaderboard; the Super Masters shows the full English name there). An alias table maps them to one id.
 - Round labels vary (LOWER GROUP, MATCH, FINALS); only the ROUND number is used.
-- Scores can end in .5, so a dropped decimal point is a common misread (48.5 → 485). Format validation catches this.
+- Scores can end in .5, so a dropped decimal point is a common misread (48.5 → 485). KEL writes whole numbers as 48, the Super Masters as 48.0.
 
 ## Shared contracts
 
@@ -118,7 +122,7 @@ Each component has its own `AGENTS.md` for its domain, setup, commands, file lay
 
 | Path | Guide | Status |
 | --- | --- | --- |
-| `ocr_core/` | [ocr_core/AGENTS.md](ocr_core/AGENTS.md) | Reads a stream URL (yt-dlp + ffmpeg) and prints confirmed changes; HTTP API to start and stop, to be replaced by gRPC; ~0.1 s per in-game frame; no wrong value on the finals recording |
+| `ocr_core/` | [ocr_core/AGENTS.md](ocr_core/AGENTS.md) | Reads a stream URL (yt-dlp + ffmpeg) and prints confirmed changes; HTTP API to start and stop, to be replaced by gRPC; ~0.1 s per in-game frame; no wrong value on the finals recording, checked on 3 live rounds of another tournament |
 | `backend/` | [backend/AGENTS.md](backend/AGENTS.md) | Guide only, no code |
 | `frontend/` | [frontend/AGENTS.md](frontend/AGENTS.md) | Guide only, no code |
 | `proto/` | [ocr.proto](proto/er/ocr/v1/ocr.proto) | Contract between the OCR core and the backend. Draft; no code uses it yet |
@@ -126,14 +130,14 @@ Each component has its own `AGENTS.md` for its domain, setup, commands, file lay
 
 ## Roadmap
 
-Steps 1, 2 and 4 are done for the KEL overlay on one full recording. Step 3 is optional now that a frame takes ~0.1 s.
+Steps 1, 2 and 4 are done: checked on one full KEL recording and 3 live rounds of the Super Masters. Step 3 is optional now that a frame takes ~0.1 s.
 
 1. **Label VOD frames** (OCR core): collect frames from the local recordings in `ocr_core/samples/videos/`, label ground truth and extend the evaluation script. Still missing: a death with a cause other than `금지구역`.
 2. **Digit template matching** (OCR core): digits use a fixed font, so replace tesseract with a template-matching classifier that reads in milliseconds. Keep tesseract for team names and labels only. Less urgent now that in-process libtesseract reads an in-game frame in ~0.1 s; mainly worth it if accuracy on VODs is better.
 3. **Change detection** (OCR core, tolerance-based): skip regions that did not change; read team names once per slot.
 4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number and the cumulative totals never go down during a match, TS and KS never go down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. TS and KS never include deductions, so a drop within a round is a misread (they do start over from 0 each round). A cumulative total can drop only if a deduction is larger than the round score. On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
 5. **Score engine** (backend): scoring, ranking, checkpoints and win conditions from [docs/rule.md](docs/rule.md) as pure logic with tests. It can be built and tested without OCR.
-6. **Events and match state**: the event format is drafted in `proto/`. Implement the gRPC server in the OCR core, apply events in the backend, store round results in the DB.
+6. **Events and match state**: the event format is drafted in `proto/`. Implement the gRPC server in the OCR core, apply events in the backend, store round results in the DB. Also tell the backend when no frame has been read for some seconds: during the live run the reader once hung for 10 minutes without any error.
 7. **Live page and admin page** (frontend): define the SSE payload, then build the user pages and the admin controls.
 
 ## Risks
@@ -149,6 +153,7 @@ Steps 1, 2 and 4 are done for the KEL overlay on one full recording. Step 3 is o
 - [ ] Does a death to a wild animal really look the same in the kill feed apart from the word? Not seen on screen yet.
 - [ ] Has Nimble Neuron been asked whether server-side stream analysis is allowed?
 - [x] Backend stack? Go, with gRPC to the OCR core.
+- [ ] Should the format of the Super Masters survival stage be supported? The top 4 advance after 4 rounds. It is not in docs/rule.md, which only covers KEL.
 - [ ] How does an admin correction reach the OCR core? The draft has no call for it: the backend keeps the corrected value, but the OCR core goes on comparing with its own.
 
 Questions about the rules themselves are listed in [docs/rule.md](docs/rule.md) under `규정에 답이 없는 것`.
@@ -166,4 +171,4 @@ Questions about the rules themselves are listed in [docs/rule.md](docs/rule.md) 
   | `feat/backend` | `backend/`, including the DB schema |
   | `feat/frontend` | `frontend/` |
 
-- Only add large files such as sample images when they are needed. Videos are never committed; they go in `ocr_core/samples/videos/`, which is git-ignored.
+- Sample images and videos are never committed; they are git-ignored under `ocr_core/samples/` (videos in `ocr_core/samples/videos/`). Their ground truth (yaml, json) is committed.
