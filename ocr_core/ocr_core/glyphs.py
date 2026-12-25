@@ -48,7 +48,8 @@ class GlyphFont:
     """글꼴 하나의 견본 모음."""
 
     def __init__(self, path: Path, ink_min: int, min_score: float, min_margin: float, invert: bool = False, label_min_score: float | None = None,
-                 stretch: bool = False, always_decimal: bool = False):
+                 stretch: bool = False, always_decimal: bool = False, dot_min_score: float | None = None):
+        self.dot_min_score = min_score if dot_min_score is None else dot_min_score
         self.stretch, self.always_decimal = stretch, always_decimal
         self.label_min_score = min_score if label_min_score is None else label_min_score
         self.ink_min, self.min_score, self.min_margin, self.invert = ink_min, min_score, min_margin, invert
@@ -89,6 +90,9 @@ class GlyphFont:
             return 0.0
         return float(cv2.matchTemplate(patch, glyph.image, cv2.TM_CCOEFF_NORMED).max())
 
+    def _limit(self, text: str) -> float:
+        return self.dot_min_score if text == "." else self.min_score
+
     def _match(self, gray: np.ndarray, run: Run) -> GlyphText:
         """글자 한 개. 2등과 차이가 작으면 읽지 않습니다."""
         x0, x1 = run
@@ -97,7 +101,7 @@ class GlyphFont:
             if abs(g.ink - (x1 - x0)) <= 2:
                 best[g.text] = max(best.get(g.text, 0.0), self._score(gray, x0, g))
         ranked = sorted(best.items(), key=lambda kv: -kv[1])
-        if not ranked or ranked[0][1] < self.min_score:
+        if not ranked or ranked[0][1] < self._limit(ranked[0][0]):
             return UNREADABLE
         if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < self.min_margin:
             return UNREADABLE
@@ -121,7 +125,7 @@ class GlyphFont:
         best = UNREADABLE
         for g in self.glyphs:
             cut = run[0] + g.ink
-            if cut >= run[1] or self._score(gray, run[0], g) < self.min_score:
+            if cut >= run[1] or self._score(gray, run[0], g) < self._limit(g.text):
                 continue
             head = self._match(gray, (run[0], cut))
             for start in (cut, cut + 1):

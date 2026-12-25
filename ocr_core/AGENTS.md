@@ -82,7 +82,7 @@ DELETE /streams  → stop
    - A small `LEADERBOARD` on another screen (the break screen of the Super Masters) is not a results screen: its title is too small (`min_title_height`).
 5. **Digit reading**: every score and the round number are compared glyph by glyph with templates of the broadcast font (`glyphs.py`, `config/templates/glyphs/`). A glyph that is covered or close to two digits is not read. TS and KS are only accepted next to their label, so a covered leading digit cannot turn 10.5 into 0.5. The grey labels blur much more than the white digits on a live stream, so they have their own lower threshold (`label_min_score`); the digit threshold is unchanged.
    Tables can have a different font per tournament, so a kind can list several (`glyphs: [results, s13_kills, s13_total]`); each column is read with the one font that reads most of it. If no font reads half of the column, the font is unknown: the decimal point is found by shape and the integer and the decimal are read separately by tesseract with a majority vote. That fallback is less accurate, so it is never used once a font has read this kind of table: the table is then only covered or fading.
-   Font options: `stretch` evens out the brightness per cell (the leader's row is yellow and darker), `always_decimal` refuses a number without a point (20.0 would become 200). A font that lacks some digits needs `min_score` ≥ 0.92, so that a missing digit is left unread instead of read as a similar one (6 and 8 reach 0.897).
+   Font options: `stretch` evens out the brightness per cell (the leader's row is yellow and darker), `always_decimal` refuses a number without a point (20.0 would become 200), `dot_min_score` is a lower threshold for the point alone, which is faint in the leader's row. A font that lacks some digits needs `min_score` ≥ 0.92, so that a missing digit is left unread instead of read as a similar one (6 and 8 reach 0.897).
    Number kinds without `glyphs` in `layout.yaml`, rounds 8–9 (no template yet) and round numbers in another font fall back to tesseract: tight crop → 4× upscale → Otsu → tesseract psm 7. tesseract runs in-process through the libtesseract C API (`tessapi.py`, ctypes): each worker thread (`ocr.workers`, 4) creates one engine on first use and keeps it until `OcrCore.close()`, i.e. until the stream ends. `tesseract.backend: cli` switches back to one process per call. If format validation fails (e.g. decimal required, 0.5 steps), retry with 4 variants including psm 13 and take a majority vote. Identical crops are served from a byte cache. Low-confidence or unreadable fields go to `review`.
 6. **Team matching**: Korean name, truncated English name and code all resolve to one id from the backend's team list. Each team appears once per screen, so clear rows are settled first and the rest are matched against the teams left (DIN is DJN if GIN is on another row). A tie between two teams is left empty.
 7. **Rule checks**: values go to `review` if the 8 TS−KS values do not fit the placement table, a table is not in descending order (only the row that breaks it, if removing one row fixes it), total − FK is not an integer, or the total is below FK.
@@ -166,6 +166,24 @@ Measured on the full KEL Championship finals recording (22,326 frames at 1 fps, 
 - Results screens: 352 frames, every value correct. 2 more frames, where a transition graphic covers the table, are `unknown`.
 - All-Star recording (other overlay, same TS/KS font), every 5th frame: 97.8% of TS/KS fields read. 1,255 of the 1,256 fully read frames fit the placement table; in the other one the broadcast itself showed a wrong value for one frame.
 
+### Live run, 2026-12-25
+
+Super Masters season 13, KEL group A, rounds 1–3. Other table layout and fonts than KEL, same TS/KS panels. The results screens, read by eye, are the ground truth (`samples/super_masters_s13/results.yaml`).
+
+- Previous total + last in-game TS, and previous kill score + last KS, against the results screen:
+
+  | Round | Kill score | Total | Note |
+  | --- | --- | --- | --- |
+  | 1 | 8/8 | 8/8 | after subtracting the one reported deduction (GIN) |
+  | 2 (replayed from the recording) | 8/8 | 7/8 | GIN is 1 higher than expected: the deduction of round 1 was taken back. JNE had a `금지구역` death with 2 teams left, and the results screen does not subtract it |
+  | 3 | 8/8 | 8/8 | no deduction |
+
+- Results screen of round 3, read with templates from rounds 1–2 only: 15 of 16 numbers correct, none wrong. 18.5 was left unread, because there was no 8 yet. 8 and 0 reach 0.884 in that font, so a threshold of 0.80 could have read 10.5.
+- In-game leaderboard in the second half of round 3, with templates built up to the first half: 5,428 of 5,456 scores read (99.5%), none wrong.
+- In-game leaderboard at the start of round 4, all scores new and templates from rounds 1–3: all 848 scores in 106 frames correct.
+- The fonts still lack 8 and 9 in `s13_total` and `s13_board`.
+- The reader hung for 10 minutes in round 3 without an error (see `_read_run` in `glyphs.py`, fixed). 1 fps recordings do not contain most transition frames, so a clean rescan does not rule out such a problem.
+
 ## Stage 1 results
 
 These numbers are from the 4 phone screenshots and the earlier tesseract-only reader.
@@ -199,12 +217,12 @@ Benchmark on the 40 known numbers:
 
 ## Known limitations
 
-- Accuracy was measured on one broadcast, and the thresholds were tuned while looking at all of it. Other tournaments with this overlay still have to be checked.
+- Accuracy was measured on one full recording and 3 live rounds of another tournament, and the thresholds were tuned while looking at them.
 - Only `금지구역` deaths were seen. Wild animal deaths are expected to look the same apart from that word, but neither recording has one.
 - Rounds 8 and 9 have no digit template and are read by tesseract.
 - The All-Star match is not supported: teams play in pairs and the leaderboard differs, so its frames become `unknown` as another match.
 - The waiting and camera screens are still recognized by color, so another tournament's versions are not recognized yet.
-- First live run, 2026-10-11, KEL Circuit 4 round 3 (`samples/live_logs/`, team list in the same folder). Teams matched almost every frame (two 1-frame swaps to ROX). Not checked against ground truth. The problems below were seen before the glyph templates and confirming were added; no live run since then:
+- First live run, 2026-10-11, KEL Circuit 4 round 3 (`samples/live_logs/`, team list in the same folder). Teams matched almost every frame (two 1-frame swaps to ROX). Not checked against ground truth. The problems below were seen before the glyph templates and confirming were added; see "Live run, 2026-12-25" for the current reader:
   - TS/KS often go to `review` (about a third of frames have one); on one run all 16 were in `review` on the first in-game frame.
   - TS always read equal to KS. This is correct while no team is eliminated.
   - Leaderboard scores flip 7.5↔75.0 and 15.0↔1.0: the leaderboard format allows integers, so a dropped decimal or digit passes validation.

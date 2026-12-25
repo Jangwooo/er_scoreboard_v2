@@ -42,15 +42,16 @@ glyphs:
   min_margin: 0.03      # 1등과 2등 글자의 차이가 이보다 작으면 읽지 않음
   # ink_min: 글자로 볼 밝기 / invert: 밝은 바탕에 검은 글자 / stretch: 칸마다 가장 밝은 점을 255 로 맞춘 뒤 봄
   # always_decimal: 정수도 20.0 으로 쓰는 글꼴. 소수점이 안 보이면 읽지 않음
+  # dot_min_score: 소수점만의 기준. 1위 줄의 어두운 소수점은 0.81~0.92 였음
   fonts:
     # label_min_score: 회색 TS/KS 라벨은 라이브 화질에서 0.65~0.79 까지 뭉개짐. 가려진 라벨은 0.5 이하였음
     tsks: {dir: templates/glyphs/tsks, ink_min: 170, label_min_score: 0.6}
     leaderboard: {dir: templates/glyphs/leaderboard, ink_min: 160}
     results: {dir: templates/glyphs/results, ink_min: 150, invert: true}
     # 슈퍼 마스터즈 시즌13. 7, 8, 9 를 비롯해 표본이 적은 숫자가 있어 비슷한 숫자로 읽지 않도록 기준을 높임
-    s13_kills: {dir: templates/glyphs/s13_kills, ink_min: 170, invert: true, stretch: true, always_decimal: true, min_score: 0.92}
-    s13_total: {dir: templates/glyphs/s13_total, ink_min: 170, invert: true, stretch: true, always_decimal: true, min_score: 0.92}
-    s13_board: {dir: templates/glyphs/s13_board, ink_min: 170, stretch: true, always_decimal: true, min_score: 0.92}
+    s13_kills: {dir: templates/glyphs/s13_kills, ink_min: 170, invert: true, stretch: true, always_decimal: true, min_score: 0.92, dot_min_score: 0.8}
+    s13_total: {dir: templates/glyphs/s13_total, ink_min: 170, invert: true, stretch: true, always_decimal: true, min_score: 0.92, dot_min_score: 0.8}
+    s13_board: {dir: templates/glyphs/s13_board, ink_min: 170, stretch: true, always_decimal: true, min_score: 0.92, dot_min_score: 0.8}
     # 8, 9 라운드 견본은 아직 없어 비슷한 숫자로 읽지 않도록 기준을 높임. 못 읽으면 tesseract 로 읽음
     round: {dir: templates/glyphs/round, ink_min: 150, min_score: 0.93}
 
