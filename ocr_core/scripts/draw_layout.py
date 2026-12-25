@@ -51,6 +51,7 @@ def main() -> int:
 
     ig = L["ingame"]
     rect(canvas, ig["round_box"], WHITE, "round")
+    rect(canvas, ig["round_digit_box"], WHITE)
     slots = ig["slots"]
     for i in range(slots["count"]):
         for y in slots["y_candidates"]:
@@ -59,6 +60,7 @@ def main() -> int:
         for field in slots["fields"]:
             rect(canvas, slot_field_box(slots, i, y, field), GREEN, f"{i + 1}.{field}")
     lb = ig["leaderboard"]
+    rect(canvas, row_box(lb, 0, lb["title"]["box"]), PINK, "title")
     for r in range(lb["rows"]):
         rect(canvas, row_box(lb, r, lb["code_box"]), PINK, f"lb{r + 1}")
         rect(canvas, row_box(lb, r, lb["score_box"]), PINK)

@@ -2,7 +2,7 @@
 # 좌표는 모두 1920x1080으로 정규화한 프레임 기준 [x, y, w, h] 입니다.
 # 대회 오버레이가 바뀌면 코드는 그대로 두고 이 파일만 고칩니다.
 #
-# 2026 KEL CIRCUIT 3 중계(유튜브) 샘플 4장으로 보정했습니다.
+# 2026 KEL CIRCUIT 3 중계(유튜브) 샘플 4장으로 보정하고, KEL 챔피언십 결승 녹화 전체로 확인했습니다.
 # 폰 스크린샷(3120x1440)은 영상 영역이 crop [280, 0, 2560, 1440] 입니다.
 calibrated: true
 
@@ -26,17 +26,48 @@ ocr:
   cache_size: 4096      # 같은 바이트의 크롭은 다시 읽지 않음
   min_confidence: 0.4   # 이보다 낮으면 자동 반영하지 않고 관리자 확인으로 넘김
 
+# 여러 프레임으로 값 확정 (ocr_core/changes.py)
+confirm:
+  window: 3             # 최근 몇 번 읽은 값을 볼지
+  votes: 2              # 그중 몇 번 이상 같아야 확정할지
+  round_votes: 10       # 다음 라운드로 넘어가려면 연속 몇 번 같아야 하는지. 자료 영상에 속지 않도록 길게 잡음
+  review_after: 10      # 몇 프레임 연속으로 읽지 못하면 관리자에게 알릴지
+  death_memory: 10      # 같은 사망 줄이 이 프레임 수 안에 다시 보이면 새로 알리지 않음. 팀을 못 찾으면 이만큼 기다렸다가 알림
+
+# 글자 견본 비교 (ocr_core/glyphs.py). 견본은 scripts/build_glyphs.py 로 만듭니다.
+# 견본이 있는 칸은 tesseract 를 쓰지 않습니다. 가려지거나 모양이 다르면 읽지 않고 review 로 넘깁니다.
+glyphs:
+  min_score: 0.80       # 견본과의 상관계수가 이보다 낮으면 읽지 않음
+  min_margin: 0.03      # 1등과 2등 글자의 차이가 이보다 작으면 읽지 않음
+  fonts:                # ink_min: 글자로 볼 밝기 / invert: 밝은 바탕에 검은 글자
+    tsks: {dir: templates/glyphs/tsks, ink_min: 170}
+    leaderboard: {dir: templates/glyphs/leaderboard, ink_min: 160}
+    results: {dir: templates/glyphs/results, ink_min: 150, invert: true}
+    # 8, 9 라운드 견본은 아직 없어 비슷한 숫자로 읽지 않도록 기준을 높임. 못 읽으면 tesseract 로 읽음
+    round: {dir: templates/glyphs/round, ink_min: 150, min_score: 0.93}
+
 # 숫자 칸의 형식. 형식에 맞지 않는 읽기 결과는 오인식으로 보고 버립니다.
+# glyphs: 쓸 견본 이름. 빼면 tesseract 로 읽습니다.
 number_kinds:
-  decimal:              # 소수점이 항상 있는 칸 (TS/KS, 집계표). 점수는 0.5 단위
+  tsks:                 # TS/KS. 0 만 소수점 없이 "0" 으로 나옴
+    pattern: '0|\d{1,2}\.[05]'
+    max: 99
+    glyphs: tsks
+  table:                # 집계표. 소수점이 항상 있음. 점수는 0.5 단위
     pattern: '\d{1,3}\.[05]'
     max: 300
+    glyphs: results
   score:                # 정수 또는 .5 (인게임 리더보드 누적 점수)
     pattern: '\d{1,3}(\.5)?'
     max: 500
+    glyphs: leaderboard
 
 teams:
   min_score: 0.6        # 팀 이름 퍼지 매칭 최소 유사도
+  min_margin: 0.1       # 1등과 2등 팀의 유사도 차이가 이보다 작으면 확정하지 않음
+  # 화면에 보이는 팀 중 서로 다른 참가팀의 비율이 이보다 낮으면 다른 경기 화면(자료 영상)으로 보고 버림
+  min_known_board: 0.8  # 누적 점수판 기준. 8팀이면 7팀 이상 맞아야 함 (지난 서킷 결승 장면은 5~6팀이 겹쳤음)
+  min_known_panels: 0.5 # 점수판이 없을 때(1라운드) 하단 패널 기준
 
 # 화면 분류: 화면마다 고정 요소(probe)를 검사해 통과 비율이 가장 높은 화면을 고릅니다.
 # check: color    → 박스 안에서 HSV 범위에 드는 픽셀 비율이 min_fraction 이상
@@ -52,10 +83,11 @@ classifier:
       probes:
         - {name: cyan_line, check: color, box: [300, 738, 1300, 3], hsv_low: [80, 150, 180], hsv_high: [100, 255, 255], min_fraction: 0.8}
         - {name: navy_panel, check: color, box: [300, 750, 1300, 40], hsv_low: [104, 150, 100], hsv_high: [114, 200, 160], min_fraction: 0.8}
-    ingame:             # 우상단 하늘색 "KEL CIRCUIT" 바, 우하단 검은 LEADERBOARD
+    ingame:             # 우상단 하늘색 "KEL CIRCUIT" 바와 그 오른쪽 검은 라운드 바
       probes:
         - {name: kel_bar, check: color, box: [1350, 16, 120, 22], hsv_low: [85, 150, 120], hsv_high: [100, 255, 255], min_fraction: 0.6}
-        - {name: leaderboard_black, check: color, box: [1540, 872, 55, 190], hsv_low: [0, 0, 0], hsv_high: [180, 60, 35], min_fraction: 0.9}
+        # 라운드 번호가 나오는 검은 바. 1라운드에는 LEADERBOARD 가 없고 광고가 하단을 덮기도 해서 상단 바로만 판단
+        - {name: round_bar, check: color, box: [1880, 16, 36, 24], hsv_low: [0, 0, 0], hsv_high: [180, 255, 45], min_fraction: 0.9}
     results:            # 좌측 검은 패널, 밝은 집계표 행
       probes:
         - {name: left_panel, check: color, box: [30, 180, 380, 250], hsv_low: [0, 0, 0], hsv_high: [180, 255, 25], min_fraction: 0.95}
@@ -63,7 +95,10 @@ classifier:
 
 ingame:
   round_box: [1590, 12, 325, 34]   # "LOWER MATCH | ROUND 6"
+  round_digit_box: [1856, 14, 18, 28]   # 라운드 숫자 한 자리
   round_pattern: 'ROUND\s*(\d+)'   # LOWER GROUP / MATCH / FINALS 표기는 무시하고 숫자만 씀
+  # 순위 점수. TS - KS 는 지금 보장된 순위 점수라서 8팀 값이 이 표와 맞아야 합니다 (맞지 않으면 review)
+  placement_points: [10, 7, 5, 4, 3, 2, 1, 0]
   slots:
     count: 8
     origin_x: 10        # 01번 슬롯 왼쪽 x
@@ -77,16 +112,35 @@ ingame:
     fields:             # 패널 기준 상대 좌표
       # "TS 5.0 KS 4.0" 줄. 오른쪽 정렬이라 값 위치가 길이에 따라 바뀌므로,
       # 흰 값(밝기 >= value_min)과 회색 라벨을 밝기로 나눠 오른쪽 두 덩어리를 TS, KS로 읽습니다.
-      tsks: {box: [35, -19, 140, 16], kind: decimal, value_min: 170, merge_gap: 5}
+      tsks: {box: [35, -19, 137, 16], kind: tsks, value_min: 170, merge_gap: 5, label_gap: 9}
       name: {box: [35, 7, 140, 19]}
-      skull: {box: [0, 30, 174, 32], template: templates/skull.png, threshold: 0.80}
   leaderboard:          # 직전 라운드까지의 누적 점수. 라운드 종료 때만 갱신됨
     rows: 8
     origin: [1440, 868]
     row_height: 25
     code_box: [36, 2, 60, 21]
     score_box: [162, 2, 46, 21]
+    title: {box: [36, -26, 145, 22], hsv_low: [0, 0, 150], hsv_high: [180, 60, 255], fraction: [0.2, 0.5]}  # LEADERBOARD 글자. 없으면(1라운드 로고, 광고) 읽지 않음
     score_kind: score
+
+  # 처치자 없는 사망(금지구역, 야생 동물 등) = 감점 알림 (ocr_core/deaths.py). 견본은 scripts/build_glyphs.py 로 만듭니다.
+  death_notice:
+    templates: templates/death
+    box:                # 왼쪽 가운데 "플레이어 사망 / 원인: ..." 상자. 약 3초 나옴
+      title: [73, 506, 143, 38]       # 해골과 "플레이어 사망". 원인이 달라도 같은 부분
+      ink_min: 185
+      threshold: 0.75   # 상자가 있으면 0.95 이상, 없으면 0.48 이하였음
+    feed:               # 우상단 킬 로그. 줄은 약 7초 남아 있음
+      area: [1400, 56, 515, 290]      # 처치자의 번호 칸이 잘리면 감점으로 오인하므로 넉넉하게 (가장 긴 줄이 x 1561 부터였음)
+      row_height: 27
+      skull_threshold: 0.75
+      skull_to_tag: 28  # 해골 왼쪽 끝 → 죽은 선수의 번호 칸 왼쪽 끝
+      tag_threshold: 0.55     # 죽은 선수의 번호 칸. 맞는 번호는 0.66 이상, 다른 번호는 0.4 이하였음
+      killer_threshold: 0.42  # 처치자의 번호 칸. 처치자 없는 줄은 0.37 이하, 일반 킬은 대부분 0.57 이상이었음
+      color_tolerance: 45
+      cause_width: 50   # 해골 왼쪽에서 원인 글자를 찾는 폭
+      cause_ink_min: 165
+      cause_fill: 0.04
 
 results:                # 라운드 종료 집계 화면. 확정값
   rows: 8
@@ -94,5 +148,5 @@ results:                # 라운드 종료 집계 화면. 확정값
   row_height: 101
   name_box: [190, 28, 110, 46]
   columns:
-    - {name: total_fk, box: [395, 28, 105, 46], kind: decimal}
-    - {name: total_points, box: [515, 28, 110, 46], kind: decimal}
+    - {name: total_fk, box: [395, 28, 105, 46], kind: table}
+    - {name: total_points, box: [515, 28, 110, 46], kind: table}

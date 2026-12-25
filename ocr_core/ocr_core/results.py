@@ -31,10 +31,9 @@ def read_results(
         tasks[f"results{r + 1}.name"] = partial(reader.read_text, crop_box(frame, row_box(rc, r, rc["name_box"])))
     out = run_all(pool, tasks)
 
+    names = [out[f"results{r + 1}.name"] for r in range(rc["rows"])]
     rows = []
-    for r in range(rc["rows"]):
-        p = f"results{r + 1}"
-        team_id, _ = matcher.match(out[f"{p}.name"])
-        values = {col["name"]: out[f"{p}.{col['name']}"] for col in rc["columns"]}
-        rows.append(ResultsRow(rank=r + 1, team_id=team_id, team_raw=out[f"{p}.name"], values=values))
+    for r, (name, team_id) in enumerate(zip(names, matcher.match_all(names)), start=1):
+        values = {col["name"]: out[f"results{r}.{col['name']}"] for col in rc["columns"]}
+        rows.append(ResultsRow(rank=r, team_id=team_id, team_raw=name, values=values))
     return rows

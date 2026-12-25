@@ -1,0 +1,10 @@
+{"teams": [
+  {"code": "BS", "names": ["GC 부산 스텔라", "GC Busan Stella"]},
+  {"code": "DTS", "names": ["대전 오토암즈", "DAEJEON AutoArms"]},
+  {"code": "INW", "names": ["인천 웨이브", "INCHEON WAVE"]},
+  {"code": "GBA", "names": ["경북 어센더스", "Gyeongbuk Ascenders"]},
+  {"code": "DG", "names": ["대구 가디언즈", "Daegu Guardians"]},
+  {"code": "JNE", "names": ["전남 이스포츠", "Jeonnam Esports"]},
+  {"code": "GNS", "names": ["경남 스파클 이스포츠", "Gyeongnam Sparkle"]},
+  {"code": "NRG", "names": ["뉴 라이즈 강원", "New Rise Gangwon"]}
+]}

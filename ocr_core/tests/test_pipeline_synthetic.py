@@ -2,22 +2,20 @@
 
 import cv2
 import numpy as np
+import pytest
 import synth
 from conftest import TEST_TEAMS, requires_tesseract
 
 from ocr_core.frame import normalize
-from ocr_core.ingame import locate_panels, split_values
+from ocr_core.ingame import find_eliminated, locate_panels, placement_consistent, split_values
+from ocr_core.layout import slot_field_box
 from ocr_core.pipeline import OcrCore
 
 SLOTS = [
-    {"name": t["name_en"], "ts": ts, "ks": ks, "dead": ts == ks}
-    for t, (ts, ks) in zip(TEST_TEAMS, [(5.0, 4.0), (3.0, 2.0), (0.0, 0.0), (12.5, 11.5), (1.0, 0.0), (7.0, 6.0), (2.0, 1.0), (9.0, 8.0)])
+    {"name": t["name_en"], "ts": ts, "ks": ks, "dead": ts - ks < 2}  # 6팀 생존 → 보장된 순위 점수 2점
+    for t, (ts, ks) in zip(TEST_TEAMS, [(5.0, 3.0), (3.0, 1.0), (0.0, 0.0), (12.5, 10.5), (1.0, 0.0), (7.0, 5.0), (2.0, 0.0), (9.5, 7.5)])
 ]
 LEADERBOARD = [("NRG", 93), ("GIN", 75), ("JSD", 66), ("GBA", 48.5), ("BSX", 40), ("ICH", 31), ("DJN", 20), ("GWJ", 12)]
-
-
-def skull(config):
-    return cv2.imread(str(config.path(config.layout["ingame"]["slots"]["fields"]["skull"]["template"])), cv2.IMREAD_GRAYSCALE)
 
 
 def test_split_values_takes_rightmost_groups():
@@ -34,7 +32,7 @@ def test_split_values_takes_rightmost_groups():
 
 
 def test_locate_panels_finds_raised_slot(config):
-    img = synth.ingame_frame(config.layout, 3, SLOTS, LEADERBOARD, raised={2})
+    img = synth.ingame_frame(config, 3, SLOTS, LEADERBOARD, raised={2})
     ys = locate_panels(img, config.layout["ingame"]["slots"])
     normal, raised = config.layout["ingame"]["slots"]["y_candidates"]
     assert ys == [raised if i == 2 else normal for i in range(8)]
@@ -42,7 +40,7 @@ def test_locate_panels_finds_raised_slot(config):
 
 @requires_tesseract
 def test_ingame_frame(config):
-    img = synth.ingame_frame(config.layout, 3, SLOTS, LEADERBOARD, raised={2}, skull=skull(config))
+    img = synth.ingame_frame(config, 3, SLOTS, LEADERBOARD, raised={2})
     with OcrCore(config) as core:
         r = core.process(img)
     flat = r.flat()
@@ -54,7 +52,7 @@ def test_ingame_frame(config):
         assert flat[f"slot{i}.team"] == TEST_TEAMS[i - 1]["id"], r.slots[i - 1].team_raw
         assert flat[f"slot{i}.eliminated"] == s["dead"], i
     for rank, (code, score) in enumerate(LEADERBOARD, start=1):
-        assert flat[f"leaderboard{rank}.team"] == code
+        assert flat[f"leaderboard{rank}.team"] == code, r.leaderboard[rank - 1].team_raw
         assert flat[f"leaderboard{rank}.score"] == score
     assert r.review == []
 
@@ -62,7 +60,7 @@ def test_ingame_frame(config):
 @requires_tesseract
 def test_results_frame_after_resize(config):
     rows = [(t["name_en"], {"total_fk": 10.0 - i, "total_points": 90.5 - 10 * i}) for i, t in enumerate(TEST_TEAMS)]
-    img = synth.results_frame(config.layout, rows)
+    img = synth.results_frame(config, rows)
     small = cv2.resize(img, (1600, 900), interpolation=cv2.INTER_AREA)  # 다른 해상도 입력
     with OcrCore(config) as core:
         r = core.process(small)
@@ -71,6 +69,56 @@ def test_results_frame_after_resize(config):
         row = r.results[rank - 1]
         assert row.team_id == TEST_TEAMS[rank - 1]["id"], row.team_raw
         assert {k: v.value for k, v in row.values.items()} == values
+
+
+@requires_tesseract
+def test_covered_number_is_not_guessed(config):
+    img = synth.ingame_frame(config, 3, SLOTS, LEADERBOARD)
+    slots = config.layout["ingame"]["slots"]
+    x, y, w, h = slot_field_box(slots, 3, slots["y_candidates"][0], "tsks")
+    img[y:y + h, x + w - 38:x + w - 28] = 200  # KS "10.5" 의 앞자리 "1" 을 아이콘이 가림
+    with OcrCore(config) as core:
+        r = core.process(img)
+    assert r.slots[3].ks.value is None and "slot4.ks" in r.review
+    assert r.slots[0].ks.value == 3.0  # 다른 칸은 그대로 읽음
+
+
+@requires_tesseract
+def test_ad_over_panels_keeps_round_only(config):
+    img = synth.ingame_frame(config, 4, SLOTS, LEADERBOARD, raised={1})
+    img[840:, :1650] = 255  # 하단 광고. 관전 중인 팀의 TS/KS 줄만 위로 나옴
+    with OcrCore(config) as core:
+        r = core.process(img)
+    assert (r.screen, r.round, r.leaderboard, r.review) == ("ingame", 4, [], [])
+    assert all(s.panel_y is None and s.team_id is None and s.ts.value is None for s in r.slots)
+
+
+@requires_tesseract
+def test_other_match_footage_is_ignored(config):
+    others = [("GBA", 93), ("QQX", 75), ("ZKV", 66), ("NRG", 48.5), ("WWP", 40), ("ICH", 31), ("DJN", 20), ("GWJ", 12)]
+    with OcrCore(config) as core:
+        r = core.process(synth.ingame_frame(config, 8 - 1, SLOTS, others))
+    assert r.screen == "unknown" and r.flat() == {"screen": "unknown"}
+    assert any("다른 경기" in w for w in r.warnings)
+
+
+def test_find_eliminated_uses_guaranteed_placement():
+    assert find_eliminated([(5.0, 3.0), (2.0, 0.0), (1.0, 0.0), (4.0, 4.0)]) == [False, False, True, True]
+    assert find_eliminated([(3.0, 3.0), (0.0, 0.0)]) == [False, False]  # 아직 아무도 탈락하지 않음
+    # 못 읽은 팀이 있으면, 혼자 가장 높은 팀은 확정하지 않음 (못 읽은 팀이 더 높을 수 있음)
+    assert find_eliminated([(None, None), (5.0, 3.0), (1.0, 0.0)]) == [None, None, True]
+
+
+@pytest.mark.parametrize(("diffs", "ok"), [
+    ([0] * 8, True),
+    ([1] * 7 + [0], True),
+    ([7, 7, 5, 4, 3, 2, 1, 0], True),
+    ([10, 7, 5, 4, 3, 2, 1, 0], True),
+    ([1] * 6 + [2, 0], False),
+    ([10, 7, 5, 4, 3, 2, 1, 1], False),
+])
+def test_placement_consistent(diffs, ok):
+    assert placement_consistent([(4.0 + d, 4.0) for d in diffs], [10, 7, 5, 4, 3, 2, 1, 0]) is ok
 
 
 def test_normalize_crop_removes_margins(config):
