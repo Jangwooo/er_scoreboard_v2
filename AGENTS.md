@@ -7,8 +7,8 @@ Guidance for coding agents working in this repository. This file is the single s
 - **Problem**: Eternal Return esports is broadcast on YouTube, but live scores are not shown per team in real time. Viewers have to work out for themselves how many points a team needs to reach the top 4 or win.
 - **Goal**: Read score changes from the stream with OCR and show standings plus advancement/win conditions in real time.
 - **Difficulty**: Medium overall. Most of the hard work is in the OCR core: one misread goes straight to every viewer, so stability matters more than anything.
-- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. The backend starts it over HTTP with the stream URL and the participating teams. tesseract runs in-process (~0.1 s per in-game frame). First live run (KEL Circuit 4, ~15 min, see `ocr_core/samples/live_logs/`): teams match, but TS/KS, leaderboard scores, elimination marks and the round number flicker frame to frame. Backend and frontend have a folder and a guide, but no code.
-- **Next**: Multi-frame voting and rule checks (roadmap 4) to stop the flicker; capture live frames to fix leaderboard decimal validation and the skull threshold; then score events to the backend.
+- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. The backend starts it over HTTP with the stream URL and the participating teams. tesseract runs in-process (~0.1 s per in-game frame). Scores are read with glyph templates and confirmed over several frames. On the full KEL Championship finals recording no wrong value got through (see "Accuracy" in [ocr_core/AGENTS.md](ocr_core/AGENTS.md)); not run on a live stream since. Backend and frontend have a folder and a guide, but no code.
+- **Next**: Run the new reader on a live stream, detect deduction notices, then send score events to the backend.
 
 ## Architecture
 
@@ -48,7 +48,8 @@ YouTube stream
 What every module has to account for:
 
 - **Kills are not kill points.** A kill is worth 0.5 or 1 KS depending on when and where it happens. Scores move in steps of 0.5 and are never rounded to integers.
-- **On-screen scores do not include deductions.** The broadcast only shows a notice that a team got one; TS, KS, the leaderboard and the results screen stay as they were. The OCR core therefore has no deduction rules and only reports which team has a deduction. The backend keeps deductions separate, subtracts them from the totals, and recalculates standings and checkpoints when one is added, even after the round has ended.
+- **Deductions reach the screen late.** During a round the broadcast only shows a notice; TS and KS stay as they were. The results screen, and the in-game leaderboard after it, already include them. The OCR core therefore has no deduction rules and only reports which team has a deduction. The backend subtracts it right away so the provisional total is correct during the round, and **replaces its total with the results-screen total** when that appears. Never subtract the same deduction from a results-screen total again.
+  Evidence from the KEL Championship finals: round 3 DG ended on TS 9.5 but its total rose by 8.5; round 7 DTS 8.0 and 7.0.
 - **Two match formats.** The 6-round points format sends the top 4 through and has no checkpoints. The checkpoint format runs 5–9 rounds.
 - **Checkpoints are fixed at the start of a round** from the standings so far. Points scored during the round do not grant one retroactively.
 - **Never show "advancement confirmed" or "eliminated" from a maximum round score.** Revives mean a round has no upper limit.
@@ -57,7 +58,7 @@ What every module has to account for:
 
 ### What the service shows
 
-- **Provisional total** = cumulative total through the previous round + current round TS − deductions. The first two come from the screen, the deductions from the backend's own records. The in-game leaderboard only updates at the end of a round, so this value is needed during a round. (TS meaning is still a hypothesis; see below.)
+- **Provisional total** = cumulative total through the previous round + current round TS − deductions of the current round. The first two come from the screen, the deductions from the backend's own records. The results screen then replaces it with the exact total. The in-game leaderboard only updates at the end of a round, so this value is needed during a round. For a team that wins the round, the final TS may be on screen for only one frame.
 - **Both formats**: provisional standings and each team's gap to the teams above it.
 - **6-round points format**: the gap to the 4th-place cutoff.
 - **Checkpoint format**: which teams hold a checkpoint this round and which of them are still alive, plus the points each other team needs to hold one next round. That is the gap to the last team inside next round's checkpoint count, with ties settled by the ranking rules rather than by totals alone. If every holder is eliminated, no one can win this round.
@@ -77,7 +78,10 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 
 ### What we know about the in-game screen
 
-- Each team panel has a "TS 5.0 KS 4.0" line. KS = kill points. TS is believed to be kill points + currently guaranteed placement points, i.e. this round's score so far. Evidence: TS−KS was 1.0 for every surviving team and 0 only for the eliminated team. **Unverified; check against VODs.**
+- Each team panel has a "TS 5.0 KS 4.0" line. KS = kill points. TS = kill points + currently guaranteed placement points, i.e. this round's score so far. Confirmed on the KEL Championship finals: 6,927 fully read frames fit the placement table, and the last TS matches the results screen except for deductions.
+- A death without a killer costs the team 1 point (exception: only 2 teams left, see docs/rule.md). The top-right kill feed shows it for about 5 s as `금지구역 💀 [5] DG_Curry`, with the cause where the killer's team number and name would be. Only `금지구역` (restricted area) was seen so far; other causes, such as wild animals, are expected to change only that word (user, not seen on screen yet). So recognize the notice by the missing killer number, not by the word. Two other lines have no killer either and are not deductions: `전멸 💀 [2] DAEJEON AutoArms` (team wiped out) and a green heart (revive).
+- A skull on a portrait does not mean the team is out; it also shows for one dead or respawning player.
+- Round 1 has no LEADERBOARD (a logo is shown instead), and an ad covers the bottom of the screen for about 15 s at the start of a round.
 - The bottom-right LEADERBOARD (93, 75, 66, …) is the cumulative total through the previous round and only updates when a round ends (confirmed).
 - The team panel slots (01–08, left to right) are fixed and not sorted by score. Only the spectated team's panel moves up (by 30 px), and its TS/KS line moves with it, so the vertical position is searched per slot.
 - Team names appear in three forms: Korean full name (waiting), English panel name, sometimes truncated ("Gyeongbuk Ascen..."), and a 3-letter code (leaderboard). An alias table maps them to one id.
@@ -100,19 +104,19 @@ Each component has its own `AGENTS.md` for its domain, setup, commands, file lay
 
 | Path | Guide | Status |
 | --- | --- | --- |
-| `ocr_core/` | [ocr_core/AGENTS.md](ocr_core/AGENTS.md) | Reads a stream URL (yt-dlp + ffmpeg) and prints changed values; HTTP API for the backend; ~0.1 s per in-game frame; first live run shows flickering values |
+| `ocr_core/` | [ocr_core/AGENTS.md](ocr_core/AGENTS.md) | Reads a stream URL (yt-dlp + ffmpeg) and prints confirmed changes; HTTP API for the backend; ~0.1 s per in-game frame; no wrong value on the finals recording |
 | `backend/` | [backend/AGENTS.md](backend/AGENTS.md) | Guide only, no code |
 | `frontend/` | [frontend/AGENTS.md](frontend/AGENTS.md) | Guide only, no code |
 | `docs/` | [docs/rule.md](docs/rule.md) | Match rules for 2026 KEL |
 
 ## Roadmap
 
-The most important thing now is measuring accuracy on real broadcast frames; 4 samples say nothing about a full broadcast.
+Steps 1, 2 and 4 are done for the KEL overlay on one full recording. Step 3 is optional now that a frame takes ~0.1 s.
 
 1. **Label VOD frames** (OCR core): collect frames from the local recordings in `ocr_core/samples/videos/`, label ground truth and extend the evaluation script. Verify the TS meaning (kills + guaranteed placement points) at the same time, and collect frames that show a deduction notice.
 2. **Digit template matching** (OCR core): digits use a fixed font, so replace tesseract with a template-matching classifier that reads in milliseconds. Keep tesseract for team names and labels only. Less urgent now that in-process libtesseract reads an in-game frame in ~0.1 s; mainly worth it if accuracy on VODs is better.
 3. **Change detection** (OCR core, tolerance-based): skip regions that did not change; read team names once per slot.
-4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number and the cumulative totals never go down during a match, TS and KS never go down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. On-screen scores do not include deductions, so any such drop is a misread (TS and KS do start over from 0 each round). On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
+4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number and the cumulative totals never go down during a match, TS and KS never go down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. TS and KS never include deductions, so a drop within a round is a misread (they do start over from 0 each round). A cumulative total can drop only if a deduction is larger than the round score. On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
 5. **Score engine** (backend): scoring, ranking, checkpoints and win conditions from [docs/rule.md](docs/rule.md) as pure logic with tests. It can be built and tested without OCR.
 6. **Events and match state**: define the OCR event format, apply events in the backend, store round results in the DB.
 7. **Live page and admin page** (frontend): define the SSE payload, then build the user pages and the admin controls.
@@ -125,8 +129,9 @@ The most important thing now is measuring accuracy on real broadcast frames; 4 s
 
 ## Open questions
 
-- [ ] Is TS really kills + currently guaranteed placement points?
-- [ ] Where on the screen does the deduction notice appear, and with what wording?
+- [x] Is TS really kills + currently guaranteed placement points? Yes, see "What we know about the in-game screen".
+- [x] Where does the deduction notice appear, and with what wording? In the kill feed, see the same section.
+- [ ] Does a death to a wild animal really look the same in the kill feed apart from the word? Not seen on screen yet.
 - [ ] Has Nimble Neuron been asked whether server-side stream analysis is allowed?
 - [ ] Backend stack: FastAPI or Node/TypeScript?
 
