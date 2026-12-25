@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import asdict
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -36,6 +37,7 @@ def _init(teams: list[dict] | None) -> None:
 def _scan(path: Path) -> str:
     r = _core.process(cv2.imread(str(path)))
     row = {"frame": path.stem, "ms": round(r.elapsed_ms, 1), "values": r.flat(), "review": r.review}
+    row["death_notice"], row["deaths"] = r.death_notice, [asdict(d) for d in r.deaths]
     row["raw"] = {k: n.text for k, n in r.numbers().items()}
     return json.dumps(row, ensure_ascii=False)
 

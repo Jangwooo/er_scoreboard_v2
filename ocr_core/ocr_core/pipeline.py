@@ -9,10 +9,11 @@ import numpy as np
 
 from .classifier import ScreenClassifier
 from .config import Config
+from .deaths import DeathNotice
 from .digits import OcrFn, Reader, make_tesseract
 from .frame import Box, normalize
 from .ingame import placement_consistent, read_ingame
-from .models import FrameResult
+from .models import DeathReading, FrameResult
 from .results import read_results
 from .teams import TeamMatcher
 
@@ -42,6 +43,8 @@ class OcrCore:
         self.matcher = TeamMatcher(self.config.teams if teams is None else teams, layout["teams"]["min_score"], layout["teams"]["min_margin"])
         self.classifier = ScreenClassifier(layout["classifier"], self.config.base_dir)
         self.round_font = self.config.glyph_font("round" if "round" in layout.get("glyphs", {}).get("fonts", {}) else None)
+        notice = layout["ingame"].get("death_notice")
+        self.notice = DeathNotice(notice, self.config.base_dir) if notice else None
         self.min_confidence = ocr_cfg["min_confidence"]
         self.pool = ThreadPoolExecutor(workers or ocr_cfg["workers"])
 
@@ -71,12 +74,29 @@ class OcrCore:
                 frame, layout["ingame"], self.reader, self.matcher, self.round_font, self.pool
             )
             self._drop_other_match(result)
+            if result.screen == "ingame" and self.notice:
+                result.death_notice = self.notice.visible(frame)
+                result.deaths = self._read_deaths(frame, result)
         elif screen == "results":
             result.results = read_results(frame, layout["results"], self.reader, self.matcher, self.pool)
 
         result.review = self._review(result)
         result.elapsed_ms = (time.perf_counter() - started) * 1000
         return result
+
+    def _read_deaths(self, frame: np.ndarray, result: FrameResult) -> list[DeathReading]:
+        """번호 칸의 슬롯으로 팀을 정하고, 선수 이름 앞의 팀 코드(DG_Curry)와 어긋나면 팀을 비워 둡니다."""
+        teams = {s.slot: s.team_id for s in result.slots}
+        out = []
+        for line in self.notice.lines(frame):
+            player = self.reader.read_text(line.name)
+            if self.matcher.match(player)[1] == 1.0:
+                continue  # 선수가 아니라 팀 이름: "전멸" 글자가 가려진 팀 전멸 안내
+            team, (prefix, score) = teams.get(line.slot), self.matcher.match(player.partition("_")[0])
+            if score == 1.0:
+                team = prefix if team in (None, prefix) else None
+            out.append(DeathReading(line.slot, team, player))
+        return out
 
     def _drop_other_match(self, result: FrameResult) -> None:
         """인게임처럼 보여도 이번 경기가 아니면 unknown 으로 바꿉니다. 인터뷰 중에 지난 대회 장면이 나오기도 합니다.

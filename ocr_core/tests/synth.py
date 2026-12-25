@@ -158,3 +158,30 @@ def results_frame(config: Config, rows: list[tuple[str, dict[str, float]]]):
         for col in rc["columns"]:
             draw_glyphs(img, row_box(rc, r, col["box"]), kinds[col["kind"]].font, [f"{values[col['name']]:.1f}"])
     return img
+
+
+def draw_kill_feed(img, config: Config, lines: list[tuple[int | str, int, str]]) -> None:
+    """lines[k] = (처치자의 번호 또는 원인 문구, 죽은 선수의 번호, 이름). 원인이 "전멸" 이면 방송처럼 빨간 글자로 씁니다."""
+    cfg = config.layout["ingame"]["death_notice"]
+    folder, feed = config.base_dir / cfg["templates"], cfg["feed"]
+    skull = cv2.imread(str(folder / "skull.png"))
+    tag = {n: cv2.imread(str(folder / f"tag_{n}.png")) for n in range(1, 9)}
+    size, right = skull.shape[0], feed["area"][0] + feed["area"][2]
+    for k, (cause, victim, name) in enumerate(lines):
+        y = feed["area"][1] + 6 + k * feed["row_height"]
+        x = right - 160 - size - feed["skull_to_tag"]  # 해골
+        img[y:y + size, x:x + size] = skull
+        x_tag = x + feed["skull_to_tag"]
+        img[y:y + size, x_tag:x_tag + size] = tag[victim]
+        draw_text(img, [x_tag + size + 4, y - 2, 140, size + 4], name)
+        if isinstance(cause, int):
+            img[y:y + size, x - 150:x - 150 + size] = tag[cause]
+            cause = "Killer_Name"
+        draw_runs(img, [x - 125, y - 2, 118, size + 4], [(cause, (60, 60, 220) if cause == "전멸" else TEXT)], align="right")
+
+
+def draw_death_box(img, config: Config) -> None:
+    cfg = config.layout["ingame"]["death_notice"]
+    title = cv2.imread(str(config.base_dir / cfg["templates"] / "title.png"))
+    x, y = cfg["box"]["title"][:2]
+    img[y + 6:y + 6 + title.shape[0], x + 6:x + 6 + title.shape[1]] = title

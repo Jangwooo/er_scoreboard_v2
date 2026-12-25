@@ -32,6 +32,7 @@ confirm:
   votes: 2              # 그중 몇 번 이상 같아야 확정할지
   round_votes: 10       # 다음 라운드로 넘어가려면 연속 몇 번 같아야 하는지. 자료 영상에 속지 않도록 길게 잡음
   review_after: 10      # 몇 프레임 연속으로 읽지 못하면 관리자에게 알릴지
+  death_memory: 10      # 같은 사망 줄이 이 프레임 수 안에 다시 보이면 새로 알리지 않음. 팀을 못 찾으면 이만큼 기다렸다가 알림
 
 # 글자 견본 비교 (ocr_core/glyphs.py). 견본은 scripts/build_glyphs.py 로 만듭니다.
 # 견본이 있는 칸은 tesseract 를 쓰지 않습니다. 가려지거나 모양이 다르면 읽지 않고 review 로 넘깁니다.
@@ -121,6 +122,25 @@ ingame:
     score_box: [162, 2, 46, 21]
     title: {box: [36, -26, 145, 22], hsv_low: [0, 0, 150], hsv_high: [180, 60, 255], fraction: [0.2, 0.5]}  # LEADERBOARD 글자. 없으면(1라운드 로고, 광고) 읽지 않음
     score_kind: score
+
+  # 처치자 없는 사망(금지구역, 야생 동물 등) = 감점 알림 (ocr_core/deaths.py). 견본은 scripts/build_glyphs.py 로 만듭니다.
+  death_notice:
+    templates: templates/death
+    box:                # 왼쪽 가운데 "플레이어 사망 / 원인: ..." 상자. 약 3초 나옴
+      title: [73, 506, 143, 38]       # 해골과 "플레이어 사망". 원인이 달라도 같은 부분
+      ink_min: 185
+      threshold: 0.75   # 상자가 있으면 0.95 이상, 없으면 0.48 이하였음
+    feed:               # 우상단 킬 로그. 줄은 약 7초 남아 있음
+      area: [1400, 56, 515, 290]      # 처치자의 번호 칸이 잘리면 감점으로 오인하므로 넉넉하게 (가장 긴 줄이 x 1561 부터였음)
+      row_height: 27
+      skull_threshold: 0.75
+      skull_to_tag: 28  # 해골 왼쪽 끝 → 죽은 선수의 번호 칸 왼쪽 끝
+      tag_threshold: 0.55     # 죽은 선수의 번호 칸. 맞는 번호는 0.66 이상, 다른 번호는 0.4 이하였음
+      killer_threshold: 0.42  # 처치자의 번호 칸. 처치자 없는 줄은 0.37 이하, 일반 킬은 대부분 0.57 이상이었음
+      color_tolerance: 45
+      cause_width: 50   # 해골 왼쪽에서 원인 글자를 찾는 폭
+      cause_ink_min: 165
+      cause_fill: 0.04
 
 results:                # 라운드 종료 집계 화면. 확정값
   rows: 8

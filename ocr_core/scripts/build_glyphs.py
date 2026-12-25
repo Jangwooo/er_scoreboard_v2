@@ -1,8 +1,9 @@
-"""정답을 아는 프레임에서 숫자 견본을 만듭니다 (config/templates/glyphs/).
+"""정답을 아는 프레임에서 숫자 견본(config/templates/glyphs/)과 사망 알림 견본(death/)을 만듭니다.
 
     python scripts/build_glyphs.py samples/videos/frames/eng
 
 정답 라벨을 번갈아 나눠 개발용(짝수 번째)만 씁니다. 나머지 절반은 정확도 채점용으로 남깁니다.
+사망 알림도 1~3라운드 장면만 쓰고 나머지는 채점용으로 남깁니다.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from eval_finals import load_truth, results_truth  # noqa: E402
 
 from ocr_core.config import Config  # noqa: E402
+from ocr_core.deaths import find_skulls, ink_mask  # noqa: E402
 from ocr_core.frame import crop_box, load_image, to_gray  # noqa: E402
 from ocr_core.glyphs import FILE_NAMES  # noqa: E402
 from ocr_core.ingame import locate_panels  # noqa: E402
@@ -27,6 +29,9 @@ from ocr_core.layout import row_box, slot_field_box  # noqa: E402
 
 Samples = dict[str, list[np.ndarray]]
 MAX_VARIANTS = 5
+TAG = 18  # 킬 로그의 해골과 번호 칸 크기
+# 팀 번호 1~8 의 색 (BGR, 패널 강조선에서 잼). 번호 칸 표본을 나눌 때만 씀
+TAG_COLORS = [(66, 14, 187), (38, 105, 190), (72, 136, 149), (81, 190, 80), (231, 101, 74), (227, 249, 181), (190, 165, 170), (171, 18, 132)]
 TOP = 2  # 모은 표본에서 글자 윗변의 위치
 
 
@@ -86,6 +91,45 @@ def char(c: str) -> str:
     return FILE_NAMES.get(c, c)
 
 
+def build_notice(frames: Path, cfg: Config, death: dict, tag_frames: range) -> None:
+    """처치자 없는 사망 한 건으로 상자 제목과 해골 견본을, 킬 로그가 나오는 tag_frames 로 팀 번호 칸 견본을 만듭니다."""
+    notice = cfg.layout["ingame"]["death_notice"]
+    box, feed, out = notice["box"], notice["feed"], cfg.base_dir / notice["templates"]
+    out.mkdir(parents=True, exist_ok=True)
+    x, y, w, h = box["title"]
+    first, last = death["box"]
+    masks = [
+        ink_mask(crop_box(load_image(frames / f"{t:05d}.jpg"), [x + 6, y + 6, w - 12, h - 12]), box["ink_min"])
+        for t in range(first, last + 1)
+    ]
+    cv2.imwrite(str(out / "title.png"), np.where(np.mean(masks, axis=0) >= 128, 255, 0).astype(np.uint8))
+
+    t, sx, sy = death["skull"]
+    seed = crop_box(load_image(frames / f"{t:05d}.jpg"), [sx, sy, TAG, TAG])
+    skulls, tags = [], defaultdict(list)
+    colors = np.array(TAG_COLORS)
+    for t in tag_frames:
+        area = crop_box(load_image(frames / f"{t:05d}.jpg"), feed["area"])
+        for x, y in find_skulls(area, seed, feed["skull_threshold"]):
+            x_tag = x + feed["skull_to_tag"]
+            if (y - 6) % feed["row_height"] or y + TAG > area.shape[0] or x_tag + TAG > area.shape[1]:
+                continue  # 밀려 올라가는 중인 줄은 쓰지 않음
+            tag = area[y:y + TAG, x_tag:x_tag + TAG]
+            inner = tag[1:-1, 1:-1]  # 맨 바깥은 압축 때문에 배경과 섞임
+            edge = np.concatenate([e.reshape(-1, 3) for e in (inner[:2], inner[-2:], inner[:, :2], inner[:, -2:])])
+            dist = np.abs(edge[None].astype(int) - colors[:, None]).max(axis=2)
+            near = ((dist <= 45) & (dist == dist.min(axis=0))).mean(axis=1)
+            order = np.argsort(near)
+            if near[order[-1]] >= 0.7 and near[order[-1]] - near[order[-2]] >= 0.3:
+                tags[int(order[-1]) + 1].append(tag)
+                skulls.append(area[y:y + TAG, x:x + TAG])
+    for name, patches in (("skull", skulls), *((f"tag_{n}", tags[n]) for n in range(1, 9))):
+        if not patches:
+            raise SystemExit(f"표본이 없어 견본을 만들 수 없습니다: {name}")
+        cv2.imwrite(str(out / f"{name}.png"), np.round(np.mean(patches, axis=0)).astype(np.uint8))
+    print(f"  death: 제목 {len(masks)}장, 해골 {len(skulls)}개, 번호 칸 { {n: len(tags[n]) for n in range(1, 9)} }")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("frames", type=Path)
@@ -140,6 +184,8 @@ def main() -> None:
 
     for name, samples in (("tsks", tsks), ("leaderboard", board), ("results", table), ("round", rnds)):
         save(samples, cfg.path(fonts[name]["dir"]), fonts[name]["ink_min"])
+    labeled = [t for t, (rnd, *_) in spec["ingame"].items() if rnd <= 3]
+    build_notice(a.frames, cfg, spec["deaths"][0], range(min(labeled), max(labeled), 2))
 
 
 if __name__ == "__main__":

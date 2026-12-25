@@ -24,6 +24,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ocr_core.changes import ChangeTracker  # noqa: E402
 from ocr_core.config import Config  # noqa: E402
+from ocr_core.models import DeathReading  # noqa: E402
 
 DATA = Path(__file__).resolve().parent.parent / "samples" / "kel_championship_finals"
 PLACEMENT = [10, 7, 5, 4, 3, 2, 1, 0]
@@ -115,6 +116,8 @@ class Replay:
 
     def __init__(self, row: dict):
         self.values, self.review = row["values"], row["review"]
+        self.death_notice = row.get("death_notice", False)
+        self.deaths = [DeathReading(**d) for d in row.get("deaths", [])]
         self.screen, self.round = self.values["screen"], self.values.get("round")
 
     def flat(self) -> dict:
@@ -126,11 +129,12 @@ def check_confirmed(rows: dict[int, dict], truth: dict[int, dict], rounds: dict,
     tracker = ChangeTracker(**Config.load().layout["confirm"])
     snapshots: dict[int, dict] = {}
     finals: dict[int, dict] = {}
-    held, changes, review = [], Counter(), Counter()
+    held, changes, review, deaths = [], Counter(), Counter(), []
     for t in sorted(rows):
         fc = tracker.update(Replay(rows[t]), t, t)
         snapshots[t] = dict(tracker.values)
         held += [(t, c) for c in fc.held]
+        deaths += [(t, tracker.values.get("round"), d) for d in fc.deaths]
         changes.update(group(c.key) for c in fc.changes)
         review.update(group(k) for k in fc.new_review)
         if "round" in tracker.values:
@@ -154,14 +158,17 @@ def check_confirmed(rows: dict[int, dict], truth: dict[int, dict], rounds: dict,
     print(f"규칙 위반으로 막은 값 {len(held)}건: " + ", ".join(f"{t} {c.key} {c.old}→{c.new}" for t, c in held[:12]))
     print(f"관리자 확인 요청 {sum(review.values())}건 {dict(review)}")
 
-    print("라운드 끝의 인게임 TS 와 집계 화면 총점 증가분 (다르면 감점):")
+    print(f"처치자 없는 사망 {len(deaths)}건: " + ", ".join(f"{t} R{rnd} {d.team} ({d.player})" for t, rnd, d in deaths))
+    lost = Counter((rnd, d.team) for _, rnd, d in deaths)
+    print("라운드 끝의 인게임 TS - 처치자 없는 사망 수 와 집계 화면 총점 증가분:")
     before = {code: 0.0 for code, _, _ in rounds[1]["teams"]}
     for rnd, spec in rounds.items():
         now = {code: points for code, _, points in spec["teams"]}
         last = finals.get(rnd, {})
         ts = {last.get(f"slot{i}.team"): last.get(f"slot{i}.ts") for i in SLOTS}
-        off = {code: (ts.get(code), now[code] - before[code]) for code in now if ts.get(code) != now[code] - before[code]}
-        print(f"  R{rnd}: 일치 {8 - len(off)}/8" + "".join(f", {k} TS {a} 집계 +{b}" for k, (a, b) in off.items()))
+        got = {code: ts[code] - lost[rnd, code] for code in now if ts.get(code) is not None}
+        off = {code: (got.get(code), now[code] - before[code]) for code in now if got.get(code) != now[code] - before[code]}
+        print(f"  R{rnd}: 일치 {8 - len(off)}/8" + "".join(f", {k} 계산 {a} 집계 +{b}" for k, (a, b) in off.items()))
         before = now
 
 
