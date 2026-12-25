@@ -1,6 +1,14 @@
 # AGENTS.md — OCR core
 
-Guidance for working in `ocr_core/`. The plan, tournament rules, broadcast screens, shared contracts and conventions live in the [root AGENTS.md](../AGENTS.md); read that first. This file only covers what is specific to the OCR core.
+Guidance for working in `ocr_core/`. The plan, broadcast screens, shared contracts and conventions live in the [root AGENTS.md](../AGENTS.md), and the match rules in [docs/rule.md](../docs/rule.md); read both first. This file only covers what is specific to the OCR core.
+
+## Domain
+
+- **Score changes**: track every score change in the current stream.
+- **Match state**: detect it from the screen type and the round number, and report it to the backend.
+- **Deductions**: detect causes such as deaths to wild animals, and report them as candidates.
+
+Not in this module: totals, standings, checkpoints and win conditions (backend).
 
 ## Input
 
@@ -63,6 +71,7 @@ DELETE /streams  → stop
 | `config/teams.yaml` | Team alias table |
 | `config/templates/skull.png` | Elimination template |
 | `samples/` | Sample frames and ground truth `labels.yaml` |
+| `samples/videos/` | Local recordings for VOD work, git-ignored: `sample_kor.mp4` (4.6 h) and `sample_eng.mp4` (6.2 h), both 1920×1080. Not labeled yet |
 | `ocr_core/frame.py` | Normalize, crop, color fraction, template matching |
 | `ocr_core/classifier.py` | Screen classifier |
 | `ocr_core/digits.py` | Digit/text reading, format validation, majority vote, cache |
@@ -105,7 +114,8 @@ Benchmark on the 40 known numbers:
 
 ## Not implemented yet
 
-- No score event output to the backend; changed values only go to the console.
+- No output to the backend: score changes and match state only go to the console.
+- No deduction detection. How the broadcast shows an unattributed death is not known yet (see the open questions in the root AGENTS.md).
 - No multi-frame voting or rule checks: a single-frame misread shows up as a change (roadmap step 4).
 - No region-level change detection; every sampled frame is fully read (roadmap step 3).
 - Digits are still read by tesseract; `matchTemplate` is only used for the skull mark.
@@ -120,6 +130,7 @@ Benchmark on the 40 known numbers:
   - Elimination marks flip False↔True; the 0.80 skull threshold looks wrong for compressed live video.
   - Round read as 30 for one frame; 1–2 s `unknown` frames appear mid in-game.
   - tesseract prints debug statistics (`Total count=0 …`) to the console for empty crops.
+- Negative scores cannot be read: the `number_kinds` patterns in `layout.yaml` have no minus sign, so such a value would go to `review`. Deductions make a negative round score possible; whether the broadcast ever shows one is unknown.
 - The result cache only hits on byte-identical crops; live video has compression noise, so the hit rate may be low.
 - Teams NRG, GIN, JSD, BS: only the codes are confirmed; name mappings are guesses.
 - The skull template comes from a single sample scene; the 0.80 threshold is untested at other resolutions or compression levels.

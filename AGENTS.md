@@ -1,64 +1,66 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repository. This file is the single source of truth for the plan, the rules of the game, shared contracts and the current state. Component details live in each component's own `AGENTS.md`. Keep it up to date when decisions change.
+Guidance for coding agents working in this repository. This file is the single source of truth for the plan, module boundaries, shared contracts and the current state. The match rules live in [docs/rule.md](docs/rule.md), and component details live in each component's own `AGENTS.md`. Keep it up to date when decisions change.
 
 ## Summary
 
 - **Problem**: Eternal Return esports is broadcast on YouTube, but live scores are not shown per team in real time. Viewers have to work out for themselves how many points a team needs to reach the top 4 or win.
 - **Goal**: Read score changes from the stream with OCR and show standings plus advancement/win conditions in real time.
 - **Difficulty**: Medium overall. Most of the hard work is in the OCR core: one misread goes straight to every viewer, so stability matters more than anything.
-- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. The backend starts it over HTTP with the stream URL and the participating teams. tesseract runs in-process (~0.1 s per in-game frame). First live run (KEL Circuit 4, ~15 min, see `ocr_core/samples/live_logs/`): teams match, but TS/KS, leaderboard scores, elimination marks and the round number flicker frame to frame.
+- **Current state**: OCR core reads a YouTube link or video file with yt-dlp + ffmpeg (1 fps) and prints changed values to the console. The backend starts it over HTTP with the stream URL and the participating teams. tesseract runs in-process (~0.1 s per in-game frame). First live run (KEL Circuit 4, ~15 min, see `ocr_core/samples/live_logs/`): teams match, but TS/KS, leaderboard scores, elimination marks and the round number flicker frame to frame. Backend and frontend have a folder and a guide, but no code.
 - **Next**: Multi-frame voting and rule checks (roadmap 4) to stop the flicker; capture live frames to fix leaderboard decimal validation and the skull threshold; then score events to the backend.
 
 ## Architecture
 
 ```
-YouTube stream ──URL──▶ OCR core ──score events──▶ Main backend ──SSE──▶ User frontend
-                                                       │   ▲
-                                                       ▼   │ manual adjustments
-                                                     DB    Admin frontend
+YouTube stream
+      │
+      ▼
+  OCR core ──match state, score changes, deduction candidates──▶ Backend ──SSE──▶ Frontend: user pages
+      ▲                                                          │  │  ▲
+      └───────────────── start / stop, teams ────────────────────┘  │  └── teams, OCR control, adjustments ── Frontend: admin pages
+                                                                    ▼
+                                                                    DB
 ```
 
-| Component | Responsibility | Stack | Difficulty | Status |
+| Module | Domain | Stack | Difficulty | Status |
 | --- | --- | --- | --- | --- |
-| OCR core (`ocr_core/`) | Reads the stream, extracts and validates values, emits score changes | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp | Medium-high | Stream input works; events to backend not yet |
-| Main backend | Creates tracked matches, passes the stream URL to the OCR core, applies score events, pushes to users | FastAPI (Python everywhere) or Node/TypeScript, PostgreSQL, Redis, SSE | Medium-low | Not started |
-| Frontend | Users: live score page, past matches with per-round points. Admin: create matches to track, manual score adjustments during a match, other admin tasks | Next.js (React); admin pages in the same app behind auth | Low-medium | Not started |
-| DB | Per-round results of past matches (matches, rounds, team scores) | PostgreSQL | Low | Not started |
+| OCR core (`ocr_core/`) | Track score changes in the current stream. Detect the match state from the screen type and report it to the backend. Detect deduction causes such as deaths to wild animals | Python 3.11+, OpenCV, tesseract, ffmpeg, yt-dlp | Medium-high | Stream input works; nothing is sent to the backend yet; no deduction detection |
+| Backend (`backend/`) | Combine everything into the state of the whole match (rounds, totals, standings, checkpoints). Push live data to the frontend. Control the OCR core. Store past matches | FastAPI (Python everywhere) or Node/TypeScript, PostgreSQL, Redis, SSE | Medium-low | Not started |
+| Frontend (`frontend/`) | Users: live score changes, gap to the teams above, points needed for a checkpoint in the next round, past matches. Admin: set the participating teams, request OCR start/stop, adjust scores | Next.js (React); admin pages in the same app behind auth | Low-medium | Not started |
+| DB (schema in `backend/`) | Per-round results of past matches | PostgreSQL | Low | Not started |
 
 - Decision: the OCR core takes a stream URL and reads the stream itself. The backend only hands over the URL and receives events. This is simpler than the backend relaying the stream.
+- Decision: match rules are calculated in the backend only. The OCR core reports what is on the screen, and the frontend shows what the backend sends. Neither works out standings, checkpoints or gaps itself.
+- Decision: admin pages control the OCR core through the backend, never directly.
+- Decision: the DB has no top-level folder. Only the backend touches it, so its schema and migrations live in `backend/`.
 - SSE, not WebSocket, for user push. Pushes go one way only.
 - CPU only; no GPU needed.
 - Deployment: Docker on a single VPS to start.
-- When starting the backend or frontend, create a separate top-level folder with its own `AGENTS.md` (see Components).
 
 ## Tournament rules
 
-The score engine must implement these. Keep rules in a config file, not in code, so they can change per tournament.
+**[docs/rule.md](docs/rule.md) is the only source for scoring, ranking, advancement and win conditions** (2026 KEL regulations, in Korean). Read it before writing or changing any code that touches them, and do not copy its tables into other docs. Its test cases (`테스트 기준`) are the minimum tests for the score engine.
 
-- **Round score** = placement points + kill points (1 kill = 1 point).
-- **Placement points**: 1st 10, 2nd 7, 3rd 5, 4th 4, 5th 3, 6th 2, 7th 1, 8th 0 (from the results screen).
-- A match is 4–9 rounds with 8 teams.
-- **Advancement mode**: after round 4, the top 4 teams by total advance.
-- **Checkpoint mode** (only in specific matches such as finals or LCQ): rounds 1–4 are played without checkpoints. From round 5, the top N teams by total *at the end of the previous round* hold a checkpoint mark:
+- Before changing logic marked `[해석]`, or anything under `규정에 답이 없는 것`, ask the user. Do not guess.
+- Keep rules in a config file per tournament, not in code. The KEL values do not apply to the Masters.
 
-  | Round | Teams holding a mark |
-  | --- | --- |
-  | 5 | 1 |
-  | 6 | 3 |
-  | 7 | 5 |
-  | 8 | 7 |
-  | 9 | 8 (all) |
+What every module has to account for:
 
-  - Marks come from standings at the end of a round. A team that was 1st but gets overtaken loses its mark.
-  - A team **wins** when it holds a mark and is the last team alive in the next round. The mark is not earned by adding that round's points.
-- **Ties**: the team with more kill points ranks higher. A tie on kill points too has never happened and has no rule yet (open question).
+- **Kills are not kill points.** A kill is worth 0.5 or 1 KS depending on when and where it happens. Scores move in steps of 0.5 and are never rounded to integers.
+- **Scores can go down.** An unattributed death (wild animals, restricted area) costs the team 1 point while 3 or more teams are left, and operational penalties can arrive after a round has ended. Keep deductions separate from round scores and recalculate standings and checkpoints when one is added.
+- **Two match formats.** The 6-round points format sends the top 4 through and has no checkpoints. The checkpoint format runs 5–9 rounds.
+- **Checkpoints are fixed at the start of a round** from the standings so far. Points scored during the round do not grant one retroactively.
+- **Never show "advancement confirmed" or "eliminated" from a maximum round score.** Revives mean a round has no upper limit.
+- **In-game team numbers are random.** Never use a panel slot number as a team id.
+- **A round can be replayed**, so stored round results must be replaceable.
 
 ### What the service shows
 
 - **Provisional total** = cumulative total through the previous round + current round TS. The in-game leaderboard only updates at the end of a round, so this value is needed during a round. (TS meaning is still a hypothesis; see below.)
-- **Advancement mode**: provisional standings and the points gap to the 4th-place cutoff.
-- **Checkpoint mode**: which teams hold a mark this round and which of them are still alive, plus the gap to the mark cutoff for the next round. If every mark holder is eliminated, no one can win this round.
+- **Both formats**: provisional standings and each team's gap to the teams above it.
+- **6-round points format**: the gap to the 4th-place cutoff.
+- **Checkpoint format**: which teams hold a checkpoint this round and which of them are still alive, plus the points each other team needs to hold one next round. That is the gap to the last team inside next round's checkpoint count, with ties settled by the ranking rules rather than by totals alone. If every holder is eliminated, no one can win this round.
 
 ## Broadcast screens
 
@@ -75,7 +77,7 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 
 ### What we know about the in-game screen
 
-- Each team panel has a "TS 5.0 KS 4.0" line. KS = kill points. TS is believed to be kill points + currently guaranteed placement points, i.e. this round's score so far. Evidence: TS−KS was 1.0 for every surviving team and 0 only for the eliminated team. **Unverified; check against VODs.**
+- Each team panel has a "TS 5.0 KS 4.0" line. KS = kill points. TS is believed to be kill points + currently guaranteed placement points, i.e. this round's score so far. Evidence: TS−KS was 1.0 for every surviving team and 0 only for the eliminated team. **Unverified; check against VODs.** Whether TS also reflects deductions is unknown.
 - The bottom-right LEADERBOARD (93, 75, 66, …) is the cumulative total through the previous round and only updates when a round ends (confirmed).
 - The team panel slots (01–08, left to right) are fixed and not sorted by score. Only the spectated team's panel moves up (by 30 px), and its TS/KS line moves with it, so the vertical position is searched per slot.
 - Team names appear in three forms: Korean full name (waiting), English panel name, sometimes truncated ("Gyeongbuk Ascen..."), and a 3-letter code (leaderboard). An alias table maps them to one id.
@@ -86,29 +88,34 @@ There are 4 screen types. Only in-game and results carry scores. Waiting screens
 
 These hold across components. Each component's own AGENTS.md links here instead of repeating them.
 
-- **Never auto-apply a doubtful value.** A field that could not be read, falls below `min_confidence`, or fails format validation goes into `review` for admin confirmation. Do not guess. Accuracy comes before speed. Manual adjustment in the admin page is the safety net.
+- **Never auto-apply a doubtful value.** A field that could not be read, falls below `min_confidence`, or fails format validation goes into `review` for admin confirmation. Do not guess. Accuracy comes before speed. Manual adjustment in the admin page is the safety net. The same goes for a deduction the OCR core suspects but cannot confirm.
 - **In-game values are provisional; results-screen values are final.** Waiting and camera screens are classified but not read, and the service keeps the last confirmed values.
 - **Result keys are a contract.** The keys from the OCR core's `FrameResult.flat()` (`round`, `slotN.ts`, `leaderboardN.score`, …) are shared with the label files and the future backend. If you change them, update `ocr_core/samples/labels.yaml`, the tests and the READMEs together.
-- **Teams come from the backend.** When the backend starts a stream (`POST /streams` on the OCR core, see `ocr_core/AGENTS.md`), it sends the participating teams as `[{"code": "GBA", "names": ["경북 어센더스", "Gyeongbuk Ascension"]}, ...]`. `code` is the team id in every OCR result; `names` are the aliases the OCR text is matched against. The OCR core keeps no team list of its own for streams.
-- The score event format (OCR core → backend) and the SSE payload (backend → frontend) are not defined yet. Define them here when they are, not in a component file.
+- **Teams come from the backend.** An admin sets the participating teams, and when the backend starts a stream (`POST /streams` on the OCR core, see `ocr_core/AGENTS.md`) it sends them as `[{"code": "GBA", "names": ["경북 어센더스", "Gyeongbuk Ascension"]}, ...]`. `code` is the team id in every OCR result; `names` are the aliases the OCR text is matched against. The OCR core keeps no team list of its own for streams.
+- **OCR core → backend events** must cover three things: match state (screen type, round number), score changes, and deduction candidates. The format is not defined yet, and neither is the SSE payload (backend → frontend). Define them here when they are, not in a component file.
 
 ## Components
 
-Each component has its own `AGENTS.md` for setup, commands, file layout, component rules and testing. When you start the backend or frontend, create its top-level folder with a short `AGENTS.md` in the same shape and add a row here.
+Each component has its own `AGENTS.md` for its domain, setup, commands, file layout, component rules and testing. Keep the status here up to date.
 
-| Folder | Guide | Status |
+| Path | Guide | Status |
 | --- | --- | --- |
 | `ocr_core/` | [ocr_core/AGENTS.md](ocr_core/AGENTS.md) | Reads a stream URL (yt-dlp + ffmpeg) and prints changed values; HTTP API for the backend; ~0.1 s per in-game frame; first live run shows flickering values |
+| `backend/` | [backend/AGENTS.md](backend/AGENTS.md) | Guide only, no code |
+| `frontend/` | [frontend/AGENTS.md](frontend/AGENTS.md) | Guide only, no code |
+| `docs/` | [docs/rule.md](docs/rule.md) | Match rules for 2026 KEL |
 
 ## Roadmap
 
 The most important thing now is measuring accuracy on real broadcast frames; 4 samples say nothing about a full broadcast.
 
-1. **Label VOD frames**: collect frames from past VODs, label ground truth and extend the evaluation script. Verify the TS meaning (kills + guaranteed placement points) at the same time.
-2. **Digit template matching**: digits use a fixed font, so replace tesseract with a template-matching classifier that reads in milliseconds. Keep tesseract for team names and labels only. Less urgent now that in-process libtesseract reads an in-game frame in ~0.1 s; mainly worth it if accuracy on VODs is better.
-3. **Change detection** (tolerance-based): skip regions that did not change; read team names once per slot.
-4. **Multi-frame voting and rule checks**: sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: scores never decrease, round numbers increase in order. On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
-5. **Score engine**: advancement/win conditions as pure logic with tests. It can be built and tested without OCR.
+1. **Label VOD frames** (OCR core): collect frames from the local recordings in `ocr_core/samples/videos/`, label ground truth and extend the evaluation script. Verify the TS meaning (kills + guaranteed placement points) at the same time, and look for how the broadcast shows deductions.
+2. **Digit template matching** (OCR core): digits use a fixed font, so replace tesseract with a template-matching classifier that reads in milliseconds. Keep tesseract for team names and labels only. Less urgent now that in-process libtesseract reads an in-game frame in ~0.1 s; mainly worth it if accuracy on VODs is better.
+3. **Change detection** (OCR core, tolerance-based): skip regions that did not change; read team names once per slot.
+4. **Multi-frame voting and rule checks** (OCR core): sample ~1 fps with ffmpeg and confirm values by majority across frames. Rules: the round number never goes down during a match, KS never goes down during a round, all scores are multiples of 0.5, and the placement points of the 8 teams add up to 32 at the end of a round without forfeits. A drop in TS or in a cumulative total is not automatically a misread; it may be a deduction. On a violation, hold the value and alert the admin. The live/VOD frame feed (yt-dlp, ffmpeg) is done; voting goes on top of `ocr_core/changes.py`.
+5. **Score engine** (backend): scoring, ranking, checkpoints and win conditions from [docs/rule.md](docs/rule.md) as pure logic with tests. It can be built and tested without OCR.
+6. **Events and match state**: define the OCR event format, apply events in the backend, store round results in the DB.
+7. **Live page and admin page** (frontend): define the SSE payload, then build the user pages and the admin controls.
 
 ## Risks
 
@@ -118,14 +125,24 @@ The most important thing now is measuring accuracy on real broadcast frames; 4 s
 
 ## Open questions
 
-- [ ] How are teams ranked when kill points are also tied?
 - [ ] Is TS really kills + currently guaranteed placement points?
+- [ ] How does the broadcast show an unattributed death and its deduction? Does TS drop, and can it go below 0?
 - [ ] Has Nimble Neuron been asked whether server-side stream analysis is allowed?
-- [ ] Where do we get past VODs (video files, or a few dozen frame captures)?
+- [ ] Backend stack: FastAPI or Node/TypeScript?
+
+Questions about the rules themselves are listed in [docs/rule.md](docs/rule.md) under `규정에 답이 없는 것`.
 
 ## Conventions
 
 - Existing docs, code comments, docstrings and CLI help are in Korean; identifiers are in English. Follow the language of the file you are editing.
 - Commit messages are in English: an imperative one-line subject, plus a body with the reason and verification results when needed.
-- Commit on a feature branch, never directly on `main`.
-- Only add large files such as sample images when they are needed.
+- Commit on a feature branch, never directly on `main`. Each module has its own branch; changes to shared docs, rules or contracts go on a separate short-lived branch so every module can pick them up from `main`.
+
+  | Branch | Scope |
+  | --- | --- |
+  | `main` | Integrated state that every module branch starts from |
+  | `feat/ocr-core` | `ocr_core/` |
+  | `feat/backend` | `backend/`, including the DB schema |
+  | `feat/frontend` | `frontend/` |
+
+- Only add large files such as sample images when they are needed. Videos are never committed; they go in `ocr_core/samples/videos/`, which is git-ignored.
