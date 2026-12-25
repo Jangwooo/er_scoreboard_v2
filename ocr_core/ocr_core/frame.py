@@ -58,17 +58,3 @@ def template_score(img: np.ndarray, template: np.ndarray) -> float:
         return 0.0
     res = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
     return float(res.max())
-
-
-class TemplateDetector:
-    """템플릿이 박스 안에 있는지 판정. 템플릿 파일이 없으면 항상 None."""
-
-    def __init__(self, path: str | Path, threshold: float):
-        self.path = Path(path)
-        self.threshold = threshold
-        self.template = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE) if self.path.exists() else None
-
-    def __call__(self, img: np.ndarray) -> bool | None:
-        if self.template is None:
-            return None
-        return template_score(img, self.template) >= self.threshold

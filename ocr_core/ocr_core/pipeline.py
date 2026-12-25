@@ -10,8 +10,8 @@ import numpy as np
 from .classifier import ScreenClassifier
 from .config import Config
 from .digits import OcrFn, Reader, make_tesseract
-from .frame import Box, TemplateDetector, normalize
-from .ingame import read_ingame
+from .frame import Box, normalize
+from .ingame import placement_consistent, read_ingame
 from .models import FrameResult
 from .results import read_results
 from .teams import TeamMatcher
@@ -39,10 +39,9 @@ class OcrCore:
                 self.init_warnings.append(warning)
         self.ocr = ocr
         self.reader = Reader(ocr, self.config.number_kinds(), ocr_cfg["cache_size"])
-        self.matcher = TeamMatcher(self.config.teams if teams is None else teams, layout["teams"]["min_score"])
+        self.matcher = TeamMatcher(self.config.teams if teams is None else teams, layout["teams"]["min_score"], layout["teams"]["min_margin"])
         self.classifier = ScreenClassifier(layout["classifier"], self.config.base_dir)
-        skull = layout["ingame"]["slots"]["fields"]["skull"]
-        self.skull = TemplateDetector(self.config.path(skull["template"]), skull["threshold"])
+        self.round_font = self.config.glyph_font("round" if "round" in layout.get("glyphs", {}).get("fonts", {}) else None)
         self.min_confidence = ocr_cfg["min_confidence"]
         self.pool = ThreadPoolExecutor(workers or ocr_cfg["workers"])
 
@@ -68,11 +67,10 @@ class OcrCore:
 
         layout = self.config.layout
         if screen == "ingame":
-            if self.skull.template is None:
-                result.warnings.append(f"전멸 표시 템플릿이 없어 eliminated 는 null 입니다: {self.skull.path}")
             result.round, result.slots, result.leaderboard = read_ingame(
-                frame, layout["ingame"], self.reader, self.matcher, self.skull, self.pool
+                frame, layout["ingame"], self.reader, self.matcher, self.round_font, self.pool
             )
+            self._drop_other_match(result)
         elif screen == "results":
             result.results = read_results(frame, layout["results"], self.reader, self.matcher, self.pool)
 
@@ -80,10 +78,47 @@ class OcrCore:
         result.elapsed_ms = (time.perf_counter() - started) * 1000
         return result
 
+    def _drop_other_match(self, result: FrameResult) -> None:
+        """인게임처럼 보여도 이번 경기가 아니면 unknown 으로 바꿉니다. 인터뷰 중에 지난 대회 장면이 나오기도 합니다.
+
+        누적 점수판은 참가팀 전부가 한 번씩 나오므로 이것으로 판단하고, 점수판이 없을 때만 패널의 팀 이름을 봅니다.
+        """
+        cfg = self.config.layout["teams"]
+        rows = result.leaderboard or [s for s in result.slots if s.panel_y is not None]
+        need = (cfg["min_known_board"] if result.leaderboard else cfg["min_known_panels"]) * len(rows)
+        if not rows and result.round is not None:
+            return  # 광고가 하단을 덮은 경기 화면
+        if rows and len({r.team_id for r in rows} - {None}) >= need:
+            return
+        if rows:
+            result.warnings.append(f"참가팀 구성이 달라 다른 경기 화면으로 봅니다: {[r.team_raw for r in rows]}")
+        result.screen, result.round, result.slots, result.leaderboard = "unknown", None, [], []
+
     def _review(self, result: FrameResult) -> list[str]:
-        """자동 반영하면 안 되는 필드. 이 목록은 관리자 확인으로 넘깁니다."""
+        """자동 반영하면 안 되는 필드. 이 목록은 관리자 확인으로 넘깁니다.
+
+        광고 등에 패널이 통째로 가려진 슬롯은 화면에 없는 값이라 넣지 않습니다(마지막 값을 유지).
+        """
+        hidden = tuple(f"slot{s.slot}." for s in result.slots if s.panel_y is None)
         keys = [k for k, r in result.numbers().items() if r.value is None or r.confidence < self.min_confidence]
         keys += [k for k, v in result.flat().items() if k.endswith(".team") and v is None]
+        keys = [k for k in keys if not k.startswith(hidden)] if hidden else keys
         if result.screen == "ingame" and result.round is None:
             keys.append("round")
+        return keys + [k for k in self._broken_rules(result) if k not in keys]
+
+    def _broken_rules(self, result: FrameResult) -> list[str]:
+        """형식은 맞지만 경기 규칙상 나올 수 없는 값. 어느 칸이 틀렸는지 모르므로 관련된 칸을 모두 넘깁니다."""
+        keys: list[str] = []
+        pairs = [(s.ts.value, s.ks.value) for s in result.slots]
+        if pairs and all(v is not None for p in pairs for v in p):
+            if not placement_consistent(pairs, self.config.layout["ingame"]["placement_points"]):
+                keys += [f"slot{s.slot}.{f}" for s in result.slots for f in ("ts", "ks", "eliminated")]
+        scores = [r.score.value for r in result.leaderboard]
+        if None not in scores and scores != sorted(scores, reverse=True):
+            keys += [f"leaderboard{r.rank}.score" for r in result.leaderboard]
+        for row in result.results:  # 총점 - 킬 점수는 순위 점수와 감점의 합이라 항상 정수
+            values = [row.values[c].value for c in ("total_points", "total_fk") if c in row.values]
+            if len(values) == 2 and None not in values and (values[0] - values[1]) % 1:
+                keys += [f"results{row.rank}.{c}" for c in row.values]
         return keys

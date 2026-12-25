@@ -6,7 +6,7 @@ Guidance for working in `ocr_core/`. The plan, broadcast screens, shared contrac
 
 - **Score changes**: track every score change in the current stream.
 - **Match state**: detect it from the screen type and the round number, and report it to the backend.
-- **Deduction notices**: detect the on-screen notice and report which team got one. Nothing else: no points, no recalculation. The scores read here never include deductions, so validation has no deduction case, and a score that drops within a round is a misread.
+- **Deduction notices**: detect the on-screen notice and report which team got one. Nothing else: no points, no recalculation. In-game TS/KS never include deductions, so a TS or KS that drops within a round is a misread.
 
 Not in this module: totals, standings, checkpoints and win conditions (backend).
 
@@ -36,6 +36,12 @@ python -m ocr_core stream <youtube-url|file> --teams teams.json   # read a strea
 python -m ocr_core serve --port 8100                     # HTTP API for the backend (see Stream API)
 python scripts/draw_layout.py frame.png --out /tmp/overlay.png   # draw layout boxes for calibration
 python scripts/benchmark.py samples/labels.yaml          # accuracy per preprocessing variant
+
+# accuracy on the KEL Championship finals recording (needs samples/videos/, see "Accuracy")
+ffmpeg -i samples/videos/sample_eng.mp4 -vf fps=1 -q:v 2 -start_number 0 samples/videos/frames/eng/%05d.jpg
+python scripts/scan_frames.py samples/videos/frames/eng --teams samples/kel_championship_finals/teams.json --out scan.jsonl
+python scripts/eval_finals.py scan.jsonl --errors
+python scripts/build_glyphs.py samples/videos/frames/eng   # rebuild the glyph templates
 ```
 
 ## Stream API
@@ -53,27 +59,44 @@ DELETE /streams  → stop
 - `teams` comes from the backend, so the OCR core only does OCR. `code` becomes the team id; every entry in `names` (Korean name, English panel name, …) is an alias. `config/teams.yaml` is only the fallback for the single-frame CLI and the sample tests.
 - YouTube links are resolved with yt-dlp; local files and other URLs go straight to ffmpeg. ffmpeg samples `stream.fps` frames per second (default 1) scaled to 1920×1080.
 - Live input drops stale frames and always reads the newest one if OCR falls behind; files are read frame by frame without dropping.
-- Changed values are printed to stdout per frame (`ocr_core/changes.py`). Fields in `review` or unreadable (`null`) never count as changes; the last value is kept. Waiting and camera screens only print the screen switch.
+- Confirmed changes are printed to stdout per frame (`ocr_core/changes.py`, see "Confirming values"). Waiting and camera screens only print the screen switch.
 - The score event format sent to the backend is not defined yet; output is console only.
 
 ## Pipeline
 
 1. **Normalize** to 1920×1080 (optional crop first, for samples only).
 2. **Classify** the screen with fixed probes (color regions, templates) from `layout.yaml`.
-3. **In-game extraction** (provisional): round number; per slot TS/KS, team name and elimination (skull template, threshold 0.80); bottom-right cumulative leaderboard. The "TS x KS y" line is right-aligned, so white values and grey labels are split by brightness and the two rightmost blobs are TS and KS.
+3. **In-game extraction** (provisional): round number; per slot TS/KS, team name and elimination; bottom-right cumulative leaderboard.
+   - A panel is found by its grey TS/KS labels. If more than half are missing, an ad covers the bottom and all panels count as hidden (not `review`).
+   - Elimination comes from TS−KS, the placement points a team is guaranteed so far: living teams share the highest value. The skull icon is not used, because it also shows for a single dead or respawning player.
+   - Footage of an earlier match (shown during interviews) looks like the in-game screen. If the leaderboard does not hold this match's teams, the frame becomes `unknown`.
 4. **Results extraction** (final): team per rank and table values.
-5. **Digit reading**: fast path = tight crop → 4× upscale → Otsu → tesseract psm 7. tesseract runs in-process through the libtesseract C API (`tessapi.py`, ctypes): each worker thread (`ocr.workers`, 4) creates one engine on first use and keeps it until `OcrCore.close()`, i.e. until the stream ends. `tesseract.backend: cli` switches back to one process per call. If format validation fails (e.g. decimal required, 0.5 steps), retry with 4 variants including psm 13 and take a majority vote. Identical crops are served from a byte cache. Low-confidence or unreadable fields go to `review`.
-6. **Team matching**: Korean name, truncated English name and code all resolve to one id in `config/teams.yaml`.
+5. **Digit reading**: every score and the round number are compared glyph by glyph with templates of the broadcast font (`glyphs.py`, `config/templates/glyphs/`). A glyph that is covered or close to two digits is not read. TS and KS are only accepted next to their label, so a covered leading digit cannot turn 10.5 into 0.5.
+   Number kinds without `glyphs` in `layout.yaml`, and rounds 8–9 (no template yet), fall back to tesseract: tight crop → 4× upscale → Otsu → tesseract psm 7. tesseract runs in-process through the libtesseract C API (`tessapi.py`, ctypes): each worker thread (`ocr.workers`, 4) creates one engine on first use and keeps it until `OcrCore.close()`, i.e. until the stream ends. `tesseract.backend: cli` switches back to one process per call. If format validation fails (e.g. decimal required, 0.5 steps), retry with 4 variants including psm 13 and take a majority vote. Identical crops are served from a byte cache. Low-confidence or unreadable fields go to `review`.
+6. **Team matching**: Korean name, truncated English name and code all resolve to one id from the backend's team list. Each team appears once per screen, so clear rows are settled first and the rest are matched against the teams left (DIN is DJN if GIN is on another row). A tie between two teams is left empty.
+7. **Rule checks**: values go to `review` if the 8 TS−KS values do not fit the placement table, the leaderboard is not in descending order, or total − FK is not an integer.
+
+### Confirming values
+
+`ChangeTracker` (`changes.py`, settings under `confirm` in `layout.yaml`) decides what leaves the module:
+
+- A value is confirmed when 2 of the last 3 readings agree.
+- A new round needs 10 equal readings in a row, because it clears the per-round values. Readings taken meanwhile are applied together with it.
+- When the in-game screen ends, the last frame is confirmed on its own if all TS/KS were read and pass the rule checks. The winner's final score is often on screen for only one frame.
+- Impossible changes (round going back; TS/KS dropping, a slot changing team or an elimination undone within a round) are held and reported once.
+- A field is reported for review only after 10 unreadable frames in a row; item icons cover numbers for a few seconds all the time.
 
 | File | Role |
 | --- | --- |
 | `config/layout.yaml` | Coordinates, color ranges, thresholds, number formats |
 | `config/teams.yaml` | Team alias table |
-| `config/templates/skull.png` | Elimination template |
+| `config/templates/glyphs/` | Digit and label templates per font, built by `scripts/build_glyphs.py` |
 | `samples/` | Sample frames and ground truth `labels.yaml` |
-| `samples/videos/` | Local recordings for VOD work, git-ignored: `sample_kor.mp4` (4.6 h) and `sample_eng.mp4` (6.2 h), both 1920×1080. Not labeled yet |
+| `samples/videos/` | Local recordings for VOD work, git-ignored: `sample_eng.mp4` (6.2 h) is the 2026 KEL Championship finals, rounds 1–7; `sample_kor.mp4` (4.6 h) is the 2026 All-Star match with a different overlay. Both 1920×1080 |
+| `samples/kel_championship_finals/` | Ground truth for `sample_eng.mp4`: 96 random frames, the 7 results screens and the team list |
 | `ocr_core/frame.py` | Normalize, crop, color fraction, template matching |
 | `ocr_core/classifier.py` | Screen classifier |
+| `ocr_core/glyphs.py` | Reads numbers by comparing glyph templates |
 | `ocr_core/digits.py` | Digit/text reading, format validation, majority vote, cache |
 | `ocr_core/tessapi.py` | libtesseract via ctypes; one long-lived engine per thread |
 | `ocr_core/teams.py` | Team alias matching |
@@ -82,13 +105,35 @@ DELETE /streams  → stop
 | `ocr_core/pipeline.py` | `OcrCore`: full flow and review decisions |
 | `ocr_core/labels.py` | Loads ground truth labels for tests and the benchmark |
 | `ocr_core/stream.py` | Source resolution (yt-dlp), ffmpeg frame reader, `StreamSession` |
-| `ocr_core/changes.py` | Compares frames and formats changed values for the console |
+| `ocr_core/changes.py` | Confirms values over several frames, applies the time rules, formats changes for the console |
 | `ocr_core/server.py` | HTTP API (`POST/GET/DELETE /streams`) |
 | `ocr_core/cli.py` | Single-frame, `stream` and `serve` commands |
 | `scripts/draw_layout.py` | Draws config boxes on a frame for calibration |
 | `scripts/benchmark.py` | Accuracy per preprocessing variant against labels |
+| `scripts/scan_frames.py` | Reads a folder of frames in parallel and writes one JSON line per frame |
+| `scripts/eval_finals.py` | Compares a scan with the finals ground truth, before and after confirming |
+| `scripts/build_glyphs.py` | Builds the glyph templates from half of the labeled frames |
+
+## Accuracy
+
+Measured on the full KEL Championship finals recording (22,326 frames at 1 fps, 8,866 of them in-game). Ground truth is 96 randomly chosen frames plus the 7 results screens, labeled by hand.
+
+| | tesseract (before) | Glyph templates (now) |
+| --- | --- | --- |
+| Labeled fields correct | 80.4% | 99.7% |
+| Labeled fields wrong and not in `review` | 75 | 0 |
+| In-game frames recognized | 7,485 | 8,866 |
+| Mean time per in-game frame (8 processes in parallel) | 186 ms | 80 ms |
+
+- The templates were built from every other labeled in-game frame. On the 31 in-game frames that were not used, accuracy went from 81.3% to 99.5%, and wrong fields from 31 to 0.
+- After confirming, all 2,926 labeled in-game fields were correct within 2 s; 2 of them had already changed on screen by then. The whole recording gave 3 review requests and no rule violation.
+- The last in-game TS equals the increase on the results screen for 54 of 56 team-rounds. The other two are the two deductions (round 3 DG, round 7 DTS, 1 point each).
+- Results screens: 354 frames, no wrong value; 31 fields unread, all in 2 frames where a transition graphic covers the table.
+- All-Star recording (other overlay, same TS/KS font), every 5th frame: 97.8% of TS/KS fields read. 1,255 of the 1,256 fully read frames fit the placement table; in the other one the broadcast itself showed a wrong value for one frame.
 
 ## Stage 1 results
+
+These numbers are from the 4 phone screenshots and the earlier tesseract-only reader.
 
 On the 4 samples (waiting, camera, in-game, results) the screen type and every value matched ground truth: 16 TS/KS, 8 leaderboard, 16 results-table numbers, 8 team names, elimination marks and the round number.
 
@@ -115,24 +160,23 @@ Benchmark on the 40 known numbers:
 ## Not implemented yet
 
 - No output to the backend: score changes and match state only go to the console.
-- No detection of deduction notices. Their position and wording still have to be collected from the recordings.
-- No multi-frame voting or rule checks: a single-frame misread shows up as a change (roadmap step 4).
-- No region-level change detection; every sampled frame is fully read (roadmap step 3).
-- Digits are still read by tesseract; `matchTemplate` is only used for the skull mark.
+- No detection of deduction notices. They are kill-feed lines at the top right with the cause in place of the killer's team number and name: `금지구역 💀 [5] DG_Curry`, on screen for about 5 s (frames 10442–10446 and 20297–20303). Other causes are expected to differ only in that word (not seen yet), so detect the missing killer number instead of matching the word. Exclude `전멸 💀 [2] DAEJEON AutoArms` (team wiped out) and green-heart lines (revive).
+- No region-level change detection; every sampled frame is fully read (roadmap step 3). Team names are the only fields still read by tesseract every frame.
 
 ## Known limitations
 
-- Validated on only 4 phone screenshots; coordinates and thresholds were calibrated on those same 4.
-- First live run, 2026-10-11, KEL Circuit 4 round 3 (`samples/live_logs/`, team list in the same folder). Teams matched almost every frame (two 1-frame swaps to ROX). Not checked against ground truth. Problems seen:
+- Accuracy was measured on one broadcast, and the thresholds were tuned while looking at all of it. Other tournaments with this overlay still have to be checked.
+- Rounds 8 and 9 have no digit template and are read by tesseract.
+- The All-Star overlay is not supported: its top bar and leaderboard differ, so its frames are not classified as in-game.
+- First live run, 2026-10-11, KEL Circuit 4 round 3 (`samples/live_logs/`, team list in the same folder). Teams matched almost every frame (two 1-frame swaps to ROX). Not checked against ground truth. The problems below were seen before the glyph templates and confirming were added; no live run since then:
   - TS/KS often go to `review` (about a third of frames have one); on one run all 16 were in `review` on the first in-game frame.
-  - TS always read equal to KS, against the TS−KS = 1 hypothesis; unclear whether that is real or the extractor reading one value twice.
+  - TS always read equal to KS. This is correct while no team is eliminated.
   - Leaderboard scores flip 7.5↔75.0 and 15.0↔1.0: the leaderboard format allows integers, so a dropped decimal or digit passes validation.
   - Elimination marks flip False↔True; the 0.80 skull threshold looks wrong for compressed live video.
   - Round read as 30 for one frame; 1–2 s `unknown` frames appear mid in-game.
   - tesseract prints debug statistics (`Total count=0 …`) to the console for empty crops.
 - The result cache only hits on byte-identical crops; live video has compression noise, so the hit rate may be low.
 - Teams NRG, GIN, JSD, BS: only the codes are confirmed; name mappings are guesses.
-- The skull template comes from a single sample scene; the 0.80 threshold is untested at other resolutions or compression levels.
 
 ## Rules
 
@@ -143,8 +187,8 @@ The cross-component rules (doubtful values go to `review`, provisional vs final 
 
 ## Testing
 
-- Run `pytest` after every change; everything must pass (37 tests today).
-- In a fresh venv (OpenCV/numpy from pip), the two tests in `test_pipeline_synthetic.py` fail on the leaderboard code and a results value even before the stream change; with Debian's `python3-opencv` all pass. Not investigated yet.
+- Run `pytest` after every change; everything must pass (55 tests today).
+- For changes to reading or confirming, also rescan the finals recording and compare with "Accuracy". 틀림 (wrong) must stay 0.
 - `tests/test_samples.py` is a regression test on real broadcast frames from `samples/labels.yaml`. If it fails, accuracy dropped: do not edit expected values to make it pass. Change a label only with evidence the label itself is wrong.
 - When handling a new screen or tournament, add frames to `samples/` and their ground truth to `labels.yaml` (format in `labels.example.yaml`). Prefer real 1920×1080 stream frames over phone screenshots.
 - Keep the logic tests (`test_digits.py`, `test_teams.py`, `test_classifier.py`) runnable without tesseract.
@@ -155,7 +199,7 @@ The cross-component rules (doubtful values go to `review`, provisional vs final 
 1. Put real frames in `samples/`, at least one per screen type.
 2. Draw the boxes: `python scripts/draw_layout.py samples/x.png --out /tmp/overlay.png`.
 3. Fix coordinates and HSV ranges in `config/layout.yaml`; repeat step 2 until boxes line up.
-4. If the elimination mark changed, crop it to `config/templates/skull.png`.
+4. If the font changed, label frames like `samples/kel_championship_finals/` and rebuild the templates with `scripts/build_glyphs.py`.
 5. Update `config/teams.yaml` for the participating teams.
 6. Add ground truth for the new frames to `samples/labels.yaml`.
 7. Run `pytest` and `python scripts/benchmark.py samples/labels.yaml`.

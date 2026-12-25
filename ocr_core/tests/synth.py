@@ -2,6 +2,7 @@
 
 실제 중계 화면이 아니므로 실제 정확도를 보여주지는 않습니다.
 좌표 계산, 분류, 추출, 검증 로직이 서로 맞물리는지 확인하는 용도입니다.
+숫자는 실제 글자 견본(config/templates/glyphs)을 붙여 그리고, 팀 이름만 TTF 로 그립니다.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ocr_core.config import Config
+from ocr_core.glyphs import GlyphFont
 from ocr_core.layout import row_box, slot_box, slot_field_box
 
 BG = (30, 30, 30)
 TEXT = (245, 245, 245)
-LABEL = (130, 130, 130)  # TS/KS 라벨처럼 흐린 글자
+PAPER = 235  # 집계표의 밝은 바탕
 STRIP = (60, 40, 220)  # 팀 색 강조선
 # Hershey 글꼴은 3 이 5 처럼 생겨 tesseract 가 자주 틀리므로, 방송처럼 일반 산세리프 TTF 로 그립니다
 TTF = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
@@ -88,52 +91,70 @@ def paint_probes(img, layout: dict, screen: str) -> None:
             fill(img, p["box"], hsv_mid_bgr(p["hsv_low"], p["hsv_high"]))
 
 
+def draw_glyphs(img, box, font: GlyphFont, parts: list[str], align: str = "center") -> None:
+    """글자 견본을 1px 간격으로 붙입니다. parts 는 숫자("5.0") 또는 라벨 이름("TS")."""
+    x, y, w, h = box
+    first = {g.text: g.image for g in reversed(font.glyphs)}
+    pieces: list[tuple[int, np.ndarray]] = []  # (왼쪽 x, 견본)
+    cx = 0
+    for part in parts:
+        for image in [font.labels[part]] if part in font.labels else [first[c] for c in part]:
+            pieces.append((cx, image))
+            cx += image.shape[1] - 1
+        cx += 4  # 라벨과 값 사이
+    total = cx - 4 + 1
+    left = x + (w - total) // 2 if align == "center" else x + w - total
+    if font.invert:
+        fill(img, box, (PAPER,) * 3)
+    for dx, image in pieces:
+        gh, gw = image.shape
+        top = y + (h - gh) // 2
+        area = img[top:top + gh, left + dx:left + dx + gw]
+        glyph = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        area[:] = np.minimum(area, 255 - glyph) if font.invert else np.maximum(area, glyph)
+
+
 def fmt(v: float) -> str:
-    return f"{v:.1f}"
+    return f"{v:.1f}" if v else "0"  # 방송처럼 0 만 소수점 없이
 
 
 def ingame_frame(
-    layout: dict,
+    config: Config,
     round_no: int,
     slots: list[dict],
     leaderboard: list[tuple[str, float]],
     raised: set[int] = frozenset(),
-    skull: np.ndarray | None = None,
 ):
-    """slots[i] = {"name", "ts", "ks", "dead"?}; raised = 위로 올라온(관전 중) 슬롯 인덱스.
-
-    skull(회색조 템플릿)을 주면 dead 슬롯의 해골 박스에 붙입니다.
-    """
+    """slots[i] = {"name", "ts", "ks"}; raised = 위로 올라온(관전 중) 슬롯 인덱스."""
+    layout, kinds = config.layout, config.number_kinds()
     img = blank(layout)
     paint_probes(img, layout, "ingame")
     ig = layout["ingame"]
-    draw_text(img, ig["round_box"], f"LOWER MATCH | ROUND {round_no}")
+    draw_glyphs(img, ig["round_digit_box"], config.glyph_font("round"), [str(round_no)])
     sc = ig["slots"]
     normal_y, raised_y = sc["y_candidates"][0], sc["y_candidates"][1]
     for i, s in enumerate(slots):
         y = raised_y if i in raised else normal_y
         fill(img, slot_box(sc, i, y, sc["anchor"]["strip"]), STRIP)
-        runs = [("TS ", LABEL), (fmt(s["ts"]), TEXT), (" KS ", LABEL), (fmt(s["ks"]), TEXT)]
-        draw_runs(img, slot_field_box(sc, i, y, "tsks"), runs, align="right")
+        font = kinds[sc["fields"]["tsks"]["kind"]].font
+        draw_glyphs(img, slot_field_box(sc, i, y, "tsks"), font, ["TS", fmt(s["ts"]), "KS", fmt(s["ks"])], align="right")
         draw_text(img, slot_field_box(sc, i, y, "name"), s["name"])
-        if skull is not None and s.get("dead"):
-            x, sy, _, bh = slot_field_box(sc, i, y, "skull")
-            th, tw = skull.shape
-            oy = sy + (bh - th) // 2
-            img[oy:oy + th, x + 20:x + 20 + tw] = cv2.cvtColor(skull, cv2.COLOR_GRAY2BGR)
     lb = ig["leaderboard"]
+    if leaderboard:
+        draw_text(img, row_box(lb, 0, lb["title"]["box"]), "LEADERBOARD")
     for r, (code, score) in enumerate(leaderboard):
         draw_text(img, row_box(lb, r, lb["code_box"]), code)
-        draw_text(img, row_box(lb, r, lb["score_box"]), f"{score:g}")
+        draw_glyphs(img, row_box(lb, r, lb["score_box"]), kinds[lb["score_kind"]].font, [f"{score:g}"], align="right")
     return img
 
 
-def results_frame(layout: dict, rows: list[tuple[str, dict[str, float]]]):
+def results_frame(config: Config, rows: list[tuple[str, dict[str, float]]]):
+    layout, kinds = config.layout, config.number_kinds()
     img = blank(layout)
     paint_probes(img, layout, "results")
     rc = layout["results"]
     for r, (name, values) in enumerate(rows):
         draw_text(img, row_box(rc, r, rc["name_box"]), name)
         for col in rc["columns"]:
-            draw_text(img, row_box(rc, r, col["box"]), fmt(values[col["name"]]))
+            draw_glyphs(img, row_box(rc, r, col["box"]), kinds[col["kind"]].font, [f"{values[col['name']]:.1f}"])
     return img

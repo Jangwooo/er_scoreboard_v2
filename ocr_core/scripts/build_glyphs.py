@@ -1,0 +1,146 @@
+"""정답을 아는 프레임에서 숫자 견본을 만듭니다 (config/templates/glyphs/).
+
+    python scripts/build_glyphs.py samples/videos/frames/eng
+
+정답 라벨을 번갈아 나눠 개발용(짝수 번째)만 씁니다. 나머지 절반은 정확도 채점용으로 남깁니다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eval_finals import load_truth, results_truth  # noqa: E402
+
+from ocr_core.config import Config  # noqa: E402
+from ocr_core.frame import crop_box, load_image, to_gray  # noqa: E402
+from ocr_core.glyphs import FILE_NAMES  # noqa: E402
+from ocr_core.ingame import locate_panels  # noqa: E402
+from ocr_core.layout import row_box, slot_field_box  # noqa: E402
+
+Samples = dict[str, list[np.ndarray]]
+MAX_VARIANTS = 5
+TOP = 2  # 모은 표본에서 글자 윗변의 위치
+
+
+def runs(gray: np.ndarray, ink_min: int) -> list[tuple[int, int]]:
+    on = np.concatenate([[False], (gray >= ink_min).any(axis=0), [False]]).astype(np.int8)
+    e = np.flatnonzero(np.diff(on))
+    return list(zip(e[::2].tolist(), e[1::2].tolist()))
+
+
+def collect(samples: Samples, gray: np.ndarray, rs: list[tuple[int, int]], names: list[str]) -> None:
+    if len(rs) != len(names):
+        return  # 붙었거나 가려진 숫자는 견본으로 쓰지 않음
+    rows = np.flatnonzero((gray[:, rs[0][0]:rs[-1][1]] >= 150).any(axis=1))
+    gray = np.roll(gray, TOP - int(rows[0]), axis=0)  # 행마다 1px 안팎으로 어긋나 글자 윗변을 맞춤
+    padded = cv2.copyMakeBorder(gray, 0, 0, 1, 1, cv2.BORDER_REPLICATE)
+    for (a, b), name in zip(rs, names):
+        samples[name].append(padded[:, a:b + 2])
+
+
+def similarity(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.corrcoef(a.ravel(), b.ravel())[0, 1])
+
+
+def save(samples: Samples, out: Path, ink_min: int) -> None:
+    """글자마다 모양이 비슷한 표본끼리 묶어 평균 (글자 위치가 1px 미만으로 어긋나 모양이 여러 가지로 나옴).
+
+    세로는 모든 숫자가 들어가는 범위 + 위아래 1px.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    for f in out.glob("*.png"):
+        f.unlink()
+    means = {}
+    for name, patches in samples.items():
+        groups: list[list[np.ndarray]] = []
+        for p in patches:
+            for g in groups:
+                if g[0].shape == p.shape and similarity(np.mean(g, axis=0), p) >= 0.97:
+                    g.append(p)
+                    break
+            else:
+                groups.append([p])
+        groups.sort(key=len, reverse=True)
+        kept = [g for i, g in enumerate(groups) if i == 0 or len(g) >= max(2, 0.05 * len(patches))][:MAX_VARIANTS]
+        for i, g in enumerate(kept):
+            means[name if name.startswith("label_") else f"{name}_{i + 1}"] = np.mean(g, axis=0)
+            if name.startswith("label_"):
+                break
+        print(f"  {out.name}/{name}: 표본 {len(patches)}개 → 견본 {[len(g) for g in kept]}")
+    digits = np.max([m.max(axis=1) for n, m in means.items() if not n.startswith("label_")], axis=0)
+    rows = np.flatnonzero(digits >= ink_min)
+    y0, y1 = max(0, rows[0] - 1), min(len(digits), rows[-1] + 2)
+    for name, m in means.items():
+        cv2.imwrite(str(out / f"{name}.png"), np.round(m[y0:y1]).astype(np.uint8))
+
+
+def char(c: str) -> str:
+    return FILE_NAMES.get(c, c)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("frames", type=Path)
+    a = p.parse_args()
+    cfg = Config.load()
+    ig, rc = cfg.layout["ingame"], cfg.layout["results"]
+    fonts = cfg.layout["glyphs"]["fonts"]
+    truth, hidden, rounds, spec = load_truth()
+    tsks, board, table, rnds = (defaultdict(list) for _ in range(4))
+
+    for t in sorted(spec["ingame"])[::2]:
+        want, skip = truth[t], hidden[t]
+        frame = load_image(a.frames / f"{t:05d}.jpg")
+        gray = to_gray(crop_box(frame, ig["round_digit_box"]))
+        collect(rnds, gray, runs(gray, fonts["round"]["ink_min"]), [str(want["round"])])
+        ink = fonts["tsks"]["ink_min"]
+        for i, y in enumerate(locate_panels(frame, ig["slots"])):
+            keys = [f"slot{i + 1}.ts", f"slot{i + 1}.ks"]
+            if skip & set(keys):
+                continue
+            gray = to_gray(crop_box(frame, slot_field_box(ig["slots"], i, y, "tsks")))
+            texts = ["0" if want[k] == 0 else f"{want[k]:.1f}" for k in keys]
+            rs = runs(gray, ink)[-sum(map(len, texts)):]
+            collect(tsks, gray, rs, [char(c) for c in "".join(texts)])
+            if len(rs) != sum(map(len, texts)):
+                continue
+            for name, first, left in (("TS", 0, None), ("KS", len(texts[0]), len(texts[0]) - 1)):
+                x1 = rs[first][0] - 2  # 흰 글자의 번짐을 피해 라벨만
+                x0 = rs[left][1] + 2 if left is not None else x1 - 24
+                part = gray[:, max(0, x0):x1]
+                cols = np.flatnonzero((part >= 105).any(axis=0))
+                if cols.size and 12 <= cols[-1] - cols[0] <= 18:
+                    top = np.flatnonzero((gray[:, rs[first][0]:rs[first][1]] >= 150).any(axis=1))[0]
+                    tsks[f"label_{name}"].append(np.roll(part, TOP - int(top), axis=0)[:, cols[0]:cols[-1] + 1])
+        if want["round"] > 1 and not skip:
+            for r in range(8):
+                gray = to_gray(crop_box(frame, row_box(ig["leaderboard"], r, ig["leaderboard"]["score_box"])))
+                v = want[f"leaderboard{r + 1}.score"]
+                collect(board, gray, runs(gray, fonts["leaderboard"]["ink_min"]), [char(c) for c in (f"{v:.1f}" if v % 1 else f"{v:.0f}")])
+
+    for rnd in (1, 3, 5, 7):
+        want = results_truth(rounds[rnd])
+        lo, hi = rounds[rnd]["frames"]
+        for t in range(lo + 10, hi - 5, 4):
+            frame = load_image(a.frames / f"{t:05d}.jpg")
+            for r in range(8):
+                for col in rc["columns"]:
+                    gray = 255 - to_gray(crop_box(frame, row_box(rc, r, col["box"])))
+                    text = f"{want[f'results{r + 1}.{col['name']}']:.1f}"
+                    names = [char(c) for c in text[:-1]] + [text[-1] + "_small"]  # 소수 자리는 작은 글자
+                    collect(table, gray, runs(gray, fonts["results"]["ink_min"]), names)
+
+    for name, samples in (("tsks", tsks), ("leaderboard", board), ("results", table), ("round", rnds)):
+        save(samples, cfg.path(fonts[name]["dir"]), fonts[name]["ink_min"])
+
+
+if __name__ == "__main__":
+    main()

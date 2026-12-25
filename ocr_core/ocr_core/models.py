@@ -16,12 +16,12 @@ class NumberReading:
 @dataclass
 class SlotReading:
     slot: int  # 1~8, 화면 왼쪽부터
-    panel_y: int
+    panel_y: int | None  # 광고 등에 가려 패널이 없으면 None
     team_id: str | None
     team_raw: str
     ts: NumberReading
     ks: NumberReading
-    eliminated: bool | None  # 해골 템플릿이 없으면 None
+    eliminated: bool | None  # TS - KS 로 판정. TS/KS 를 읽지 못하면 None
 
 
 @dataclass

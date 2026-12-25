@@ -221,7 +221,7 @@ class StreamSession:
             self.status.state = "stopped"
             return self.status
 
-        tracker = ChangeTracker()
+        tracker = ChangeTracker(**self.config.layout.get("confirm", {}))
         with OcrCore(self.config, teams=self.teams) as core:  # 엔진은 이 블록이 끝날 때까지 유지
             self._reader = reader = FrameReader(source, fps, self.config.frame_size, sc.get("ffmpeg", "ffmpeg"))
             self.status.state = "running"

@@ -1,5 +1,7 @@
 """숫자·텍스트 읽기.
 
+글자 견본이 있는 칸은 glyphs.py 로 읽고, 견본이 없는 칸만 아래처럼 tesseract 로 읽습니다.
+
 빠른 경로: 타이트 크롭 → 4배 확대 → Otsu 이진화 → tesseract psm 7.
 빠른 경로의 결과가 형식 검증에 실패하면 psm 13 을 포함한 변형들로 다수결합니다.
 같은 바이트의 크롭은 캐시에서 바로 돌려줍니다.
@@ -21,6 +23,7 @@ import cv2
 import numpy as np
 
 from .frame import to_gray
+from .glyphs import GlyphFont, GlyphText
 from .models import NumberReading
 
 DIGIT_WHITELIST = "0123456789."
@@ -53,6 +56,7 @@ BENCHMARK_VARIANTS = (Variant("fixed_psm7_loose", otsu=False, tight=False), FAST
 class NumberKind:
     pattern: re.Pattern
     max: float
+    font: GlyphFont | None = None  # 글자 견본. 없으면 tesseract 로 읽음
 
     def parse(self, text: str) -> float | None:
         """형식(소수점 유무 등)과 범위를 검증합니다. 48.5 → 485 같은 오인식을 여기서 거릅니다."""
@@ -193,9 +197,24 @@ class Reader:
             self._cache.put(key, cached)
         return cached
 
+    def read_labeled(self, img: np.ndarray, kind: str, names: list[str], digit_gap: int, label_gap: int) -> dict[str, NumberReading] | None:
+        """ "TS 5.0 KS 4.0" 줄을 견본으로 읽습니다. 견본이 없는 종류면 None."""
+        font = self.kinds[kind].font
+        if font is None:
+            return None
+        found = font.read_labeled(img, names, digit_gap, label_gap)
+        return {n: self._from_glyphs(g, kind) for n, g in found.items()}
+
+    def _from_glyphs(self, g: GlyphText, kind: str) -> NumberReading:
+        value = self.kinds[kind].parse(g.text)
+        return NumberReading(value, g.text, round(g.score, 3) if value is not None else 0.0, "glyphs")
+
     def _read_number(self, img: np.ndarray, kind: str) -> NumberReading:
         if img.size == 0:
             return NumberReading(None, "", 0.0, None)
+        font = self.kinds[kind].font
+        if font is not None:
+            return self._from_glyphs(font.read(img), kind)
         value, text = self.read_variant(img, kind, FAST)
         if value is not None:
             return NumberReading(value, text, 1.0, FAST.name)

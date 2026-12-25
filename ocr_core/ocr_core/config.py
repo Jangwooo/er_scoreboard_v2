@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from .digits import NumberKind
+from .glyphs import GlyphFont
 
 DEFAULT_CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
@@ -41,8 +42,16 @@ class Config:
     def path(self, rel: str) -> Path:
         return self.base_dir / rel
 
+    def glyph_font(self, name: str | None) -> GlyphFont | None:
+        """layout.yaml 의 glyphs.fonts 에 있는 견본. 이름이 없으면 None (tesseract 로 읽음)."""
+        if not name:
+            return None
+        cfg = self.layout["glyphs"]
+        spec = {"min_score": cfg["min_score"], "min_margin": cfg["min_margin"], **cfg["fonts"][name]}
+        return GlyphFont(self.path(spec.pop("dir")), **spec)
+
     def number_kinds(self) -> dict[str, NumberKind]:
         return {
-            name: NumberKind(pattern=re.compile(spec["pattern"]), max=float(spec["max"]))
+            name: NumberKind(re.compile(spec["pattern"]), float(spec["max"]), self.glyph_font(spec.get("glyphs")))
             for name, spec in self.layout["number_kinds"].items()
         }
